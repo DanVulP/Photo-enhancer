@@ -3,6 +3,9 @@ Copyright (c) 2026 DanVulP. All rights reserved.
 
 This covers the app's own code, design, looks and Auto model. The parts below belong to their authors and are used under their own licenses.
 
+White balance model (models/light-1.json)
+Made for this app. Learned from photos in Open Images V7, re-colored as if taken in other light. The photos are by their Flickr authors, licensed CC BY 2.0. None is included here.
+
 Auto enhance model (models/auto-1.json)
 Trained for this app on measurements of photos from Open Images V7, each listed there as CC BY 2.0 and owned by its Flickr author. No photo is included.
 

@@ -1,4 +1,5 @@
 import { Engine } from './gl.js';
+import * as LT from './light.js';
 import * as F from './formats.js';
 import * as AE from './auto.js';
 import * as SC from './scan.js';
@@ -17,10 +18,10 @@ const BASE = { denoise: 0, exposure: 0, contrast: 0, highlights: 0, shadows: 0, 
   curve: [0, 1, 2, 3].map(() => [[0, 0], [1, 1]]), mix: Array.from({ length: 8 }, () => [0, 0, 0]), grade: [[220, 0, 0], [30, 0, 0], [45, 0, 0]], gradeBal: 0, lut: null, lutAmt: 100, crop: [0, 0, 1, 1], angle: 0, rot: 0, fx: 1, fy: 1 };
 // Kept when a look is applied or edits are reset
 const GEO = ['crop', 'angle', 'rot', 'fx', 'fy', 'denoise'], fresh = () => structuredClone(BASE);
-const TEMP = 'linear-gradient(90deg,#3f7fd6,#8a8a8a,#e8b33c)', TINT = 'linear-gradient(90deg,#4caf50,#8a8a8a,#c74fc0)', HUE = 'linear-gradient(90deg,red,#ff0,lime,cyan,blue,magenta,red)';
+const TEMP = 'linear-gradient(90deg,#3f7fd6,#8a8a8a 67%,#e8b33c)', TINT = 'linear-gradient(90deg,#4caf50,#8a8a8a,#c74fc0)', HUE = 'linear-gradient(90deg,red,#ff0,lime,cyan,blue,magenta,red)';
 const SECS = [
   ['light', 'Light', [['exposure', 'Exposure', -5, 5, .05], ['contrast', 'Contrast'], ['highlights', 'Highlights'], ['shadows', 'Shadows'], ['whites', 'Whites'], ['blacks', 'Blacks']]],
-  ['color', 'Color', [['temp', 'Temperature', -100, 100, 1, TEMP], ['tint', 'Tint', -100, 100, 1, TINT], ['vibrance', 'Vibrance'], ['saturation', 'Saturation']]],
+  ['color', 'Color', [['temp', 'Temperature (K)', ...LT.TEMP, 1, TEMP], ['tint', 'Tint', -100, 100, 1, TINT], ['vibrance', 'Vibrance'], ['saturation', 'Saturation']]],
   ['curve', 'Tone curve', []], ['mixer', 'Color mixer', []], ['grading', 'Color grading', []],
   ['effects', 'Effects', [['texture', 'Texture'], ['clarity', 'Clarity'], ['dehaze', 'Dehaze'], ['vignette', 'Vignette'], ['grain', 'Grain', 0, 100]]],
   ['detail', 'Detail', [['sharpen', 'Sharpening', 0, 100], ['nr', 'Noise reduction', 0, 100], ['cnr', 'Color noise reduction', 0, 100]]],
@@ -121,9 +122,9 @@ function strip() { $('strip').replaceChildren(...(photos.length > 1 ? photos.map
 /* ---------- sliders ---------- */
 const sliders = []; let sid = 0;
 function slider(host, label, min, max, st, get, set, o = {}) {
-  const id = 's' + sid++, r = el('input', { type: 'range', id, min, max, step: st }), n = el('input', { type: 'number', min, max, step: st, inputMode: 'decimal' }), l = el('label', { htmlFor: id, textContent: label, title: 'Double-click to reset' }), d = el('div', { className: 'sl' }, l, n, r); n.setAttribute('aria-label', label + ' value');
+  const id = 's' + sid++, r = el('input', { type: 'range', id, min, max, step: st }), n = el('input', { type: 'number', min: o.to ? o.fmt(min) : min, max: o.to ? o.fmt(max) : max, step: o.to ? 50 : st, inputMode: 'decimal' }), l = el('label', { htmlFor: id, textContent: label, title: 'Double-click to reset' }), d = el('div', { className: 'sl' }, l, n, r); n.setAttribute('aria-label', label + ' value');
   const pos = v => (v - min) / (max - min) * 100, upd = () => { const v = get(); r.value = v; if (document.activeElement !== n) n.value = o.fmt ? o.fmt(v) : st < 1 ? (+v).toFixed(2) : Math.round(v); if (o.track) r.style.setProperty('--tr', o.track); else { const z = pos(o.zero ?? clamp(0, min, max)), p = pos(v), a = Math.min(z, p), b = Math.max(z, p); r.style.setProperty('--tr', `linear-gradient(90deg,#4a4a4a ${a}%,#cfcfcf ${a}% ${b}%,#4a4a4a ${b}%)`); } };
-  const live = v => { set(v); upd(); (o.live || draw)(); }, done = o.done || commit; r.oninput = () => live(+r.value); r.onchange = () => done(); n.oninput = () => { if (n.value !== '' && isFinite(+n.value)) live(clamp(+n.value, min, max)); }; n.onchange = () => { done(); n.blur(); upd(); };
+  const live = v => { set(v); upd(); (o.live || draw)(); }, done = o.done || commit; r.oninput = () => live(+r.value); r.onchange = () => done(); n.oninput = () => { if (n.value !== '' && isFinite(+n.value)) live(clamp(o.to ? o.to(+n.value) : +n.value, min, max)); }; n.onchange = () => { done(); n.blur(); upd(); };
   l.ondblclick = r.ondblclick = () => { live(o.def ?? 0); done(); }; host.append(d); sliders.push(upd); return { d, upd };
 }
 const sync = () => { if (!cur) return; sliders.forEach(f => f()); strengthUI(); used(); $('bw').setAttribute('aria-pressed', cur.adj.bw); drawCurve(); marks(); ratios(); };
@@ -131,11 +132,27 @@ const A = () => cur?.adj || BASE;
 // A dot on each phone tab whose sliders are in use
 const used = () => { for (const c of $('chips').children) { const k = c.dataset.k, a = cur.adj, r = SECS.find(q => q[0] === k)[2], on = k === 'curve' ? JSON.stringify(a.curve) !== JSON.stringify(BASE.curve) : k === 'mixer' ? a.mix.flat().some(Boolean) : k === 'grading' ? a.grade.some(g => g[1] || g[2]) : r.some(([q]) => a[q]); c.classList.toggle('used', on); } };
 /* edit sections */
+// White balance: the light the photo was taken in, or a spot that should be gray
+let spot = false; const setWb = (temp, tint) => { Object.assign(cur.adj, { temp, tint }); sync(); draw(); commit(); lookPics(); };
+function lightUi(s) {
+  const at = (n, tint, b) => { b.dataset.wb = JSON.stringify([n, tint]); return b; }, row = el('div', { className: 'lights' });
+  row.append(at(0, 0, el('button', { textContent: 'As shot', onclick: () => cur && setWb(0, 0) })), el('button', { textContent: 'Auto', id: 'wbAuto', title: 'Find the light in this photo', onclick: async () => { if (!cur?.base) return; const p = cur; try { const n = fresh(); for (const k of GEO) n[k] = p.adj[k]; const w = await LT.find(small(n, 192)); if (p !== cur) return; setWb(w.temp, w.tint); const d = LT.describe(w.temp, w.tint); toast(d ? `The light looks like ${d}. The colors are balanced for it.` : 'The white balance already looks right.'); } catch (e) { toast('White balance could not be set: ' + e.message, 9000); } } }),
+    ...LT.LIGHTS.slice(1).map(l => at(l.temp, l.tint, el('button', { textContent: l.n, title: l.k + 'K', onclick: () => cur && setWb(l.temp, l.tint) }))));
+  const pick = el('button', { id: 'spot', textContent: 'Tap something gray', onclick: () => { if (!cur?.base) return; setSpot(!spot); if (spot) toast('Tap a spot in the photo that should be white or gray, such as a wall, paper or cloud.'); } }); pick.setAttribute('aria-pressed', false);
+  s.append(el('p', { className: 'note', textContent: 'White balance: choose the light the photo was taken in.' }), row, el('div', { className: 'row' }, pick));
+  sliders.push(() => { for (const b of row.children) if (b.dataset.wb) b.setAttribute('aria-pressed', b.dataset.wb === JSON.stringify([A().temp, A().tint])); });
+}
+const setSpot = v => { spot = v; $('spot').setAttribute('aria-pressed', v); st.style.cursor = v ? 'crosshair' : ''; };
+function spotAt(x, y) {
+  const c = cur.base, r = Math.max(2, Math.round(Math.max(c.width, c.height) * .004)), X = clamp(Math.round(x * c.width) - r, 0, c.width - 2 * r), Y = clamp(Math.round(y * c.height) - r, 0, c.height - 2 * r), d = c.getContext('2d').getImageData(X, Y, 2 * r, 2 * r).data, m = [0, 0, 0]; for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) m[k] += d[i + k] / (d.length / 4);
+  if (Math.min(...m) < 12) return toast('That spot is too dark to judge. Tap something lighter.'); if (Math.max(...m) > 251) return toast('That spot is too bright to judge. Tap something a little darker.'); const w = LT.neutral(...m); setSpot(false); setWb(w.temp, w.tint); toast('That spot is now neutral. Undo if the colors look worse.');
+}
 let ci = 0, mi = 0, gi = 0; const dots = (cols, names, get, set) => { const d = el('div', { className: 'dots' }); d.setAttribute('role', 'radiogroup'); cols.forEach((c, i) => { const b = el('button', { onclick: () => { set(i); up(); sync(); }, title: names[i] }); b.style.setProperty('--c', c); b.setAttribute('role', 'radio'); b.setAttribute('aria-label', names[i]); d.append(b); }); const up = () => [...d.children].forEach((b, i) => b.setAttribute('aria-checked', i === get())); up(); return d; };
 let curveC;
 for (const [k, name, rows] of SECS) {
   const s = el('details', { className: 's-' + k, open: true }, el('summary', { textContent: name })); if (['mixer', 'grading', 'curve'].includes(k) && innerWidth > 780) s.open = k === 'curve'; $('secs').append(s);
-  for (const [key, lab, a = -100, b = 100, st = 1, tr] of rows) slider(s, lab, a, b, st, () => A()[key], v => cur && (cur.adj[key] = v), { track: tr });
+  if (k === 'color') lightUi(s);
+  for (const [key, lab, a = -100, b = 100, st = 1, tr] of rows) slider(s, lab, a, b, st, () => A()[key], v => cur && (cur.adj[key] = v), { track: tr, ...(key === 'temp' ? { fmt: LT.kelvin, to: LT.steps } : {}) });
   if (k === 'curve') { curveC = el('canvas', { id: 'curve', width: 600, height: 480 }); s.append(dots(['#ddd', '#d9534a', '#4fae5b', '#4f7fe0'], ['All channels', 'Red', 'Green', 'Blue'], () => ci, i => ci = i), curveC, el('p', { className: 'note', textContent: 'Tap to add a point and drag to bend. Double-tap a point to delete it.' })); }
   if (k === 'mixer') { const N = ['Red', 'Orange', 'Yellow', 'Green', 'Aqua', 'Blue', 'Purple', 'Magenta'], C = ['#e2453c', '#ee8a2e', '#ecd13e', '#52ae4b', '#46bfc0', '#4176dd', '#8d54d6', '#d44fae']; s.append(dots(C, N, () => mi, i => mi = i)); ['Hue', 'Saturation', 'Luminance'].forEach((t, j) => slider(s, t, -100, 100, 1, () => A().mix[mi][j], v => cur && (cur.adj.mix[mi][j] = v))); }
   if (k === 'grading') { s.append(dots(['#333', '#808080', '#f0f0f0'], ['Shadows', 'Midtones', 'Highlights'], () => gi, i => { gi = i; gl.textContent = ['Shadows', 'Midtones', 'Highlights'][i]; })); const gl = el('p', { className: 'note', textContent: 'Shadows' }); s.append(gl); slider(s, 'Hue', 0, 360, 1, () => A().grade[gi][0], v => { if (cur) { cur.adj.grade[gi][0] = v; if (!cur.adj.grade[gi][1]) cur.adj.grade[gi][1] = 25; sync(); } }, { track: HUE }); slider(s, 'Strength', 0, 100, 1, () => A().grade[gi][1], v => cur && (cur.adj.grade[gi][1] = v)); slider(s, 'Brightness', -100, 100, 1, () => A().grade[gi][2], v => cur && (cur.adj.grade[gi][2] = v)); slider(s, 'Balance', -100, 100, 1, () => A().gradeBal, v => cur && (cur.adj.gradeBal = v)); }
@@ -162,11 +179,11 @@ $('auto').onclick = async () => {
   try {
     const n = fresh(); for (const k of GEO) n[k] = p.adj[k]; const to = await AE.enhance(a => small(a, 192), n, p.base); if (p !== cur) return;
     Object.assign(p.adj, structuredClone(to), { auto: { k: 100, to, by: 'Auto' } }); for (const k of ['color', 'grading', 'mixer']) document.querySelector('.s-' + k).open = true;
-    sync(); draw(); commit(); lookPics(); toast('Auto set light, white balance, color and color grading.');
+    sync(); draw(); commit(); lookPics(); const d = LT.describe(to.temp, to.tint); toast('Auto set light, white balance, color and color grading.' + (d ? ` The light looks like ${d}.` : ''));
   } catch (e) { toast('Auto could not finish: ' + e.message, 9000); } finally { autoBusy = false; b.disabled = false; b.textContent = 'Auto'; }
 };
 // The strength slider scales what Auto, a look or a matched photo set, and leaves any slider changed by hand since then alone
-const LIM = { exposure: [-5, 5], sharpen: [0, 100], nr: [0, 100], cnr: [0, 100], grain: [0, 100] };
+const LIM = { exposure: [-5, 5], sharpen: [0, 100], nr: [0, 100], cnr: [0, 100], grain: [0, 100], temp: LT.TEMP };
 function part(key, v, k) {
   const z = BASE[key], f = k / 100, r = q => key === 'exposure' ? Math.round(q * 20) / 20 : Math.round(q), [lo, hi] = LIM[key] || [-100, 100];
   if (typeof v !== 'number') return key === 'grade' ? v.map(g => [g[0], clamp(r(g[1] * f), 0, 100), clamp(r(g[2] * f), -100, 100)]) : key === 'mix' ? v.map(m => m.map(q => clamp(r(q * f), -100, 100))) : key === 'curve' ? v.map(c => c.map(([x, y]) => [x, clamp(+(x + (y - x) * f).toFixed(4), 0, 1)])) : v;
@@ -182,7 +199,7 @@ $('cmp').onclick = () => { view.split = view.split == null ? .5 : null; $('cmp')
 /* ---------- tools ---------- */
 const ICON = { ai: 'M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M12 7.500l1.300 3.200 3.200 1.300-3.200 1.300L12 16.500l-1.300-3.200L7.500 12l3.200-1.300Z', edit: 'M4 7h9M17 7h3M15 5v4M4 12h3M11 12h9M9 10v4M4 17h11M19 17h1M17 15v4', crop: 'M7 2v15h15M2 7h15v15', remove: 'M9 11a3.500 3.500 0 1 0 0-7 3.500 3.500 0 0 0 0 7ZM3 20c0-4 2.500-6 6-6s6 2 6 6M16 8l5 5M21 8l-5 5', looks: 'M9 15A6 6 0 1 0 9 3a6 6 0 0 0 0 12ZM15 21a6 6 0 1 0 0-12 6 6 0 0 0 0 12Z', export: 'M12 3v12M7 10l5 5 5-5M4 20h16' };
 for (const [k, n] of [['edit', 'Edit'], ['crop', 'Crop'], ['remove', 'Remove'], ['ai', 'AI tools'], ['looks', 'Looks'], ['export', 'Export']]) { const b = el('button', { onclick: () => setTool(k) }); b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[k]}"/></svg>${n}`; b.dataset.k = k; $('rail').append(b); }
-function setTool(t) { tool = t; document.body.dataset.tool = t; [...$('rail').children].forEach(b => b.setAttribute('aria-current', b.dataset.k === t)); $('panel').scrollTop = 0; if (t === 'crop') { view.z = 0; view.split = null; $('cmp').setAttribute('aria-pressed', false); } if (cur?.base) { sync(); draw(); if (t === 'looks') lookPics(); if (t === 'export') estimate(); if (t === 'remove') hint(); if (t === 'ai') aiUi(); } }
+function setTool(t) { if (spot) setSpot(false); tool = t; document.body.dataset.tool = t; [...$('rail').children].forEach(b => b.setAttribute('aria-current', b.dataset.k === t)); $('panel').scrollTop = 0; if (t === 'crop') { view.z = 0; view.split = null; $('cmp').setAttribute('aria-pressed', false); } if (cur?.base) { sync(); draw(); if (t === 'looks') lookPics(); if (t === 'export') estimate(); if (t === 'remove') hint(); if (t === 'ai') aiUi(); } }
 
 /* ---------- crop ---------- */
 let ratio = 'Free'; const RAT = { Free: 0, Original: -1, '1:1': 1, '4:5': .8, '3:2': 1.5, '4:3': 4 / 3, '16:9': 16 / 9, '9:16': 9 / 16 };
@@ -308,7 +325,7 @@ st.onpointermove = e => {
 };
 st.onpointerup = st.onpointercancel = e => {
   if (!pts.delete(e.pointerId)) return; clearTimeout(holdT); if (g0) { if (!pts.size) g0 = null; act = null; return; } const a = act; act = null; if (view.hold) { view.hold = false; draw(); return; } if (!a) return; if (a.t === 'brush' && a.late && e.type === 'pointerup') { dab(a.s, a.s); overlay.p = null; overlay(); } if (a.t === 'crop') { draw(); commit(); }
-  if (a.t === 'pan' && !a.moved && e.type === 'pointerup') { if (tool === 'remove') { const s = toSrc(a.p); if (s[0] >= 0 && s[0] <= 1 && s[1] >= 0 && s[1] <= 1) tapAt(...s); } else if (e.timeStamp - (st.last || -1e3) < 320) { st.last = -1e3; view.z ? (view.z = 0, draw()) : zoomAt(Math.max(1 / box.dpr, box.fit * 2), a.p); } else st.last = e.timeStamp; }
+  if (a.t === 'pan' && !a.moved && e.type === 'pointerup') { if (spot) { const s = toSrc(a.p); if (s[0] >= 0 && s[0] <= 1 && s[1] >= 0 && s[1] <= 1) spotAt(...s); } else if (tool === 'remove') { const s = toSrc(a.p); if (s[0] >= 0 && s[0] <= 1 && s[1] >= 0 && s[1] <= 1) tapAt(...s); } else if (e.timeStamp - (st.last || -1e3) < 320) { st.last = -1e3; view.z ? (view.z = 0, draw()) : zoomAt(Math.max(1 / box.dpr, box.fit * 2), a.p); } else st.last = e.timeStamp; }
 };
 st.onpointerleave = () => { overlay.p = null; overlay(); };
 st.addEventListener('wheel', e => { if (!cur?.base || tool === 'crop') return; e.preventDefault(); zoomAt(box.z * Math.exp(-e.deltaY * (e.ctrlKey ? .01 : .0018)), loc(e)); }, { passive: false });

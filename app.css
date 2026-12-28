@@ -54,3 +54,4 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
 
 .foot{margin-top:24px;border-top:1px solid var(--line);padding-top:10px}.link{background:none;color:var(--dim);padding:0;text-decoration:underline;font-size:14px}
 #about{background:var(--pan);color:var(--ink);border:1px solid var(--line);border-radius:12px;width:min(620px,calc(100vw - 24px));max-height:calc(100dvh - 40px);overflow:auto;padding:18px 20px}#about::backdrop{background:#000a}#about ul{list-style:none;margin:0;padding:0}#about li{padding:7px 0;border-top:1px solid var(--line);font-size:14px}#about li span{color:var(--dim)}#about p b{color:var(--ink);font-weight:600}#full{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,monospace;color:var(--dim);background:#141414;padding:12px;border-radius:8px}
+.lights{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:4px 0 8px}.lights button{padding:0 4px;min-height:38px;font-size:13px}

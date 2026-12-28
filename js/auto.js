@@ -1,5 +1,6 @@
 // Auto enhance. A small network, trained on freely licensed photos, looks at the picture and says how its light,
 // contrast, white balance and color should change. A search then moves the editor's own sliders until they do.
+import { find } from './light.js';
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v)), PC = [1, 5, 25, 50, 75, 95, 99];
 let net; const load = async () => net ||= await fetch(new URL('../models/auto-1.json', import.meta.url)).then(r => { if (!r.ok) throw new Error('the Auto model could not be downloaded'); return r.json(); });
 // Sliders the search may move: name, size of one step unit, lowest, highest
@@ -35,12 +36,12 @@ export function noise(src) {
   if (v.length < 8) return 0; v.sort((a, b) => a - b); return v[v.length * .2 | 0];
 }
 // Moves the sliders until the picture measures like the goal
-async function reach(shot, blank, goal) {
-  const n = P.length, at = () => ({ ...blank });
-  const put = x => { const o = at(); P.forEach(([k, s, lo, hi], i) => o[k] = clamp(x[i] * s, lo, hi)); return o; }, res = x => { const v = measure(shot(put(x))); return [...v.map((q, i) => (q - goal[i]) / TOL[i]), ...x.map(q => q * .55)]; }, cost = r => r.reduce((s, v) => s + (Math.abs(v) < 1.5 ? v * v : 3 * Math.abs(v) - 2.25), 0);
+async function reach(shot, blank, goal, lock) { // lock keeps the white balance that is already set
+  const n = P.length, at = () => ({ ...blank }), still = i => lock && (i === 6 || i === 7);
+  const put = x => { const o = at(); P.forEach(([k, s, lo, hi], i) => { if (!still(i)) o[k] = clamp(x[i] * s, lo, hi); }); return o; }, res = x => { const v = measure(shot(put(x))); return [...v.map((q, i) => lock && (i === 7 || i === 8) ? 0 : (q - goal[i]) / TOL[i]), ...x.map(q => q * .55)]; }, cost = r => r.reduce((s, v) => s + (Math.abs(v) < 1.5 ? v * v : 3 * Math.abs(v) - 2.25), 0);
   let x = new Array(n).fill(0), r = res(x), c = cost(r), mu = .3;
   for (let it = 0; it < 7; it++) {
-    await new Promise(q => setTimeout(q)); const J = P.map((_, i) => { const z = [...x]; const e = x[i] > .9 ? -.12 : .12; z[i] += e; return res(z).map((v, k) => (v - r[k]) / e); }), W = r.map(v => Math.abs(v) < 1.5 ? 1 : 1.5 / Math.abs(v)); let ok = false, gain = 0;
+    await new Promise(q => setTimeout(q)); const J = P.map((_, i) => { if (still(i)) return r.map(() => 0); const z = [...x]; const e = x[i] > .9 ? -.12 : .12; z[i] += e; return res(z).map((v, k) => (v - r[k]) / e); }), W = r.map(v => Math.abs(v) < 1.5 ? 1 : 1.5 / Math.abs(v)); let ok = false, gain = 0;
     for (let t = 0; t < 4 && !ok; t++) { const M = P.map((_, i) => P.map((_, j) => { let s = i === j ? mu : 0; for (let k = 0; k < r.length; k++) s += J[i][k] * J[j][k] * W[k]; return s; })), g = P.map((_, i) => { let s = 0; for (let k = 0; k < r.length; k++) s -= J[i][k] * r[k] * W[k]; return s; }), st = solve(M, g), z = x.map((v, i) => clamp(v + clamp(st[i], -.8, .8), P[i][2] / P[i][1], P[i][3] / P[i][1])), q = res(z), e = cost(q); if (e < c) { gain = (c - e) / c; x = z; r = q; c = e; mu *= .4; ok = true; } else mu *= 4; }
     if (!ok || gain < .015) break;
   }
@@ -48,12 +49,12 @@ async function reach(shot, blank, goal) {
 }
 // shot(settings) renders the photo small with those settings. Returns the slider values Auto chose.
 export async function enhance(shot, blank, src) {
-  const m = await load(), at = () => ({ ...blank }), first = shot(at()), a0 = measure(first), dl = predict(m, features(first, a0)), goal = a0.map((v, i) => v + dl[i]), mono = a0[9] < .025;
-  // One strong color (oranges, a red wall) is the subject, not a cast, so white balance holds back and color is not drained
-  const cast = clamp(1.6 - a0[9] * 2.6, .15, 1); goal[7] = a0[7] + dl[7] * cast; goal[8] = a0[8] + dl[8] * cast; goal[9] = Math.max(goal[9], a0[9] * .96); if (mono) for (const i of [7, 8, 9]) goal[i] = a0[i];
+  const m = await load(), raw = shot({ ...blank, temp: 0, tint: 0 }), wb = measure(raw)[9] < .025 ? { temp: 0, tint: 0 } : await find(raw), base = { ...blank, ...wb }, at = () => ({ ...base }), first = shot(at()), a0 = measure(first), dl = predict(m, features(first, a0)), goal = a0.map((v, i) => v + dl[i]), mono = a0[9] < .025;
+  // White balance is set first, by its own network, so this one only judges light, contrast and color. Strong color is not drained.
+  goal[9] = Math.max(goal[9], a0[9] * .96); if (mono) goal[9] = a0[9];
   // White that is already blown out holds no detail, so darkening it would only turn it gray
   if (a0[4] > .9) goal[4] = Math.max(goal[4], .84); if (a0[5] > .95) goal[5] = Math.max(goal[5], .92); if (a0[6] > .97) goal[6] = Math.max(goal[6], .955);
-  const y = await reach(shot, blank, goal);
+  const y = await reach(shot, base, goal, true);
   const o = {}; for (const [k] of P) o[k] = k === 'exposure' ? Math.round(y[k] * 20) / 20 : Math.round(y[k]);
   // Color grade: warmth in the bright parts against cooler shadows, lighter when the photo already has strong color
   const q = colors(shot({ ...at(), ...o })), f = clamp(1.25 - q.sat * 1.6, .45, 1), R = Math.round;
