@@ -33,16 +33,26 @@ function feet(m) {
 function joined(r, S) { const n = S * S, tag = new Uint8Array(n), cx = S * .5, cy = S * .45, st = [], near = TALL * .45; for (let i = 0; i < n; i++) if (r[i] > -.5 && Math.hypot(i % S - cx, (i / S | 0) - cy) < near) { tag[i] = 1; st.push(i); } while (st.length) { const i = st.pop(), X = i % S, Y = i / S | 0; for (let v = -3; v <= 3; v++) for (let u = -3; u <= 3; u++) { const A = X + u, B = Y + v, j = B * S + A; if (A >= 0 && B >= 0 && A < S && B < S && !tag[j] && r[j] > -.5) { tag[j] = 1; st.push(j); } } } for (let i = 0; i < n; i++) if (!tag[i]) r[i] = -9; }
 // The shadow a person throws. A small model looks at a square around the feet, sized by how tall the person appears,
 // together with the person's outline, and marks only the shadow that belongs to them.
-const SV = 144, TALL = 28;
+const SV = 144, TALL = 28, BIAS = .7;
 async function shadow(src, b, m) {
-  const F = feet(m); if (!F) return null; const { fx, fy, tall } = F, k = TALL / tall, x = fx - SV * .5 / k, y = fy - SV * .45 / k, w = SV / k;
-  const c = canvas(SV, SV), g = c.getContext('2d', { willReadFrequently: true }), n = SV * SV, f = new Float32Array(5 * n); g.imageSmoothingQuality = 'high';
-  const X0 = Math.max(0, x), Y0 = Math.max(0, y), X1 = Math.min(src.width, x + w), Y1 = Math.min(src.height, y + w); g.drawImage(src, X0, Y0, X1 - X0, Y1 - Y0, (X0 - x) * k, (Y0 - y) * k, (X1 - X0) * k, (Y1 - Y0) * k); const d = g.getImageData(0, 0, SV, SV).data; g.clearRect(0, 0, SV, SV); g.drawImage(m.canvas, (m.x - x) * k, (m.y - y) * k, m.w * k, m.h * k); const q = g.getImageData(0, 0, SV, SV).data;
-  for (let i = 0; i < n; i++) { const v = d[i * 4 + 3] > 127 ? 1 : 0; for (let e = 0; e < 3; e++) f[e * n + i] = v ? d[i * 4 + e] / 127.5 - 1 : -1; f[3 * n + i] = v ? q[i * 4 + 3] / 255 : 0; f[4 * n + i] = v; }
-  const r = await ask({ shade: f }, [f.buffer]); joined(r, SV); const o = new ImageData(SV, SV); let sum = 0; for (let i = 0; i < n; i++) { const v = 1 / (1 + Math.exp(-r[i])); if (v > .5) sum++; o.data[i * 4 + 3] = Math.max(0, Math.min(255, (v - .2) / .3 * 255)); } if (sum < 14) return null;
-  g.clearRect(0, 0, SV, SV); g.putImageData(o, 0, 0); const z = canvas(SV * 4, SV * 4), e = z.getContext('2d'); e.imageSmoothingQuality = 'high'; for (let i = 0; i < 8; i++) e.drawImage(c, Math.cos(i * .785) * 3.5, Math.sin(i * .785) * 3.5, SV * 4, SV * 4); let mx = 0, my = 0, ms = 0; const far = []; for (let i = 0; i < n; i++) if (r[i] > 0) { const X = i % SV - SV * .5, Y = (i / SV | 0) - SV * .45; mx += X; my += Y; ms++; far.push(Math.hypot(X, Y)); } far.sort((a, b) => a - b);
-  return { canvas: z, x, y, w, h: w, sun: sum > 24 && Math.hypot(mx, my) / ms > TALL * .22 ? { a: Math.atan2(my, mx), len: far[far.length * .95 | 0] / TALL } : null };
+  const F = feet(m); if (!F) return null; const { fx, fy, tall } = F, n = SV * SV, c = canvas(SV, SV), g = c.getContext('2d', { willReadFrequently: true }), r = new Float32Array(n), seen = new Uint8Array(n); g.imageSmoothingQuality = 'high'; const k0 = TALL / tall, x = fx - SV * .5 / k0, y = fy - SV * .45 / k0, w = SV / k0;
+  // four looks, at two sizes and mirrored, give a steadier answer than one
+  for (const [z, flip] of [[1, 0], [1, 1], [1.25, 0], [1.25, 1]]) {
+    const f = new Float32Array(5 * n), k = k0 * z, X = fx - SV * .5 / k, Y = fy - SV * .45 / k, W = SV / k, X0 = Math.max(0, X), Y0 = Math.max(0, Y), X1 = Math.min(src.width, X + W), Y1 = Math.min(src.height, Y + W); g.clearRect(0, 0, SV, SV); g.drawImage(src, X0, Y0, X1 - X0, Y1 - Y0, (X0 - X) * k, (Y0 - Y) * k, (X1 - X0) * k, (Y1 - Y0) * k); const d = g.getImageData(0, 0, SV, SV).data; g.clearRect(0, 0, SV, SV); g.drawImage(m.canvas, (m.x - X) * k, (m.y - Y) * k, m.w * k, m.h * k); const q = g.getImageData(0, 0, SV, SV).data, at = i => flip ? i + SV - 1 - 2 * (i % SV) : i;
+    for (let i = 0; i < n; i++) { const t = at(i), v = d[i * 4 + 3] > 127 ? 1 : 0; for (let e = 0; e < 3; e++) f[e * n + t] = v ? d[i * 4 + e] / 127.5 - 1 : -1; f[3 * n + t] = v ? q[i * 4 + 3] / 255 : 0; f[4 * n + t] = v; }
+    const o = await ask({ shade: f }, [f.buffer]); for (let i = 0; i < n; i++) { const u = Math.round((i % SV + .5 - SV * .5) * z + SV * .5 - .5), v = Math.round(((i / SV | 0) + .5 - SV * .45) * z + SV * .45 - .5); if (u < 0 || v < 0 || u >= SV || v >= SV) continue; r[i] += Math.max(-6, Math.min(6, o[at(v * SV + u)])); seen[i]++; }
+  }
+  for (let i = 0; i < n; i++) r[i] = r[i] / seen[i] + BIAS; joined(r, SV); const turn = new Float32Array(36); let sum = 0;
+  for (let i = 0; i < n; i++) if (r[i] > 0) { sum++; const X = i % SV + .5 - SV * .5, Y = (i / SV | 0) + .5 - SV * .45; if (Math.hypot(X, Y) > TALL * .22) for (let e = -2; e <= 2; e++) turn[(Math.floor(Math.atan2(Y, X) / Math.PI * 18 + 36) + e) % 36] += [1, .6, .3][Math.abs(e)]; }
+  return sum < 14 ? null : { r, turn, sum, x, y, w };
 }
+// Draws the found shadow. With a direction, only the part that points that way counts.
+function paint({ r, x, y, w }, a) {
+  const n = SV * SV, c = canvas(SV, SV), o = new ImageData(SV, SV); for (let i = 0; i < n; i++) { const X = i % SV + .5 - SV * .5, Y = (i / SV | 0) + .5 - SV * .45, d = Math.hypot(X, Y); if (a != null && d > TALL * .2 && (X * Math.cos(a) + Y * Math.sin(a)) / d < .62) continue; o.data[i * 4 + 3] = Math.max(0, Math.min(255, (1 / (1 + Math.exp(-r[i])) - .2) / .3 * 255)); }
+  c.getContext('2d').putImageData(o, 0, 0); const z = canvas(SV * 4, SV * 4), e = z.getContext('2d'); e.imageSmoothingQuality = 'high'; for (let i = 0; i < 8; i++) e.drawImage(c, Math.cos(i * .785) * 3.5, Math.sin(i * .785) * 3.5, SV * 4, SV * 4); return { canvas: z, x, y, w, h: w };
+}
+// How far the shadow runs in one direction, in body heights
+const extent = (o, a) => { const v = []; for (let i = 0; i < SV * SV; i++) if (o.r[i] > 0) { const X = i % SV + .5 - SV * .5, Y = (i / SV | 0) + .5 - SV * .45, d = Math.hypot(X, Y); if ((X * Math.cos(a) + Y * Math.sin(a)) / (d + .1) > .8) v.push(d); } v.sort((p, q) => p - q); return v.length ? v[v.length * .95 | 0] / TALL : 0; };
 // Everyone in a photo stands under the same sun. This follows a shadow in that direction, along the darker ground,
 // and keeps to the width of a person so it doesn't run off into the shadow of a tree.
 export function along(src, m, foot, sun) {
@@ -58,11 +68,24 @@ export function along(src, m, foot, sun) {
   let cnt = st.length; while (st.length) { const i = st.pop(), X = i % n, Y = i / n | 0; for (let v = -1; v <= 1; v++) for (let u = -1; u <= 1; u++) { const j = at(X + u, Y + v); if (j < 0 || on[j] || a[j * 4 + 3] > 90 || L[j] > best.cut * 1.12 || !inside(X + u, Y + v)) continue; on[j] = 1; cnt++; st.push(j); } }
   if (cnt < U * U * .025) return null; const o = new ImageData(n, h); for (let i = 0; i < n * h; i++) o.data[i * 4 + 3] = on[i] ? 255 : 0; g.clearRect(0, 0, n, h); g.putImageData(o, 0, 0); const z = canvas(n * 2, h * 2), e = z.getContext('2d'); e.imageSmoothingQuality = 'high'; for (let i = 0; i < 8; i++) e.drawImage(c, Math.cos(i * .785) * 4, Math.sin(i * .785) * 4, n * 2, h * 2); e.drawImage(c, 0, 0, n * 2, h * 2); return { canvas: z, x, y, w, h: q };
 }
-// Finds the shadows of a group. Clear ones give the sun's direction for the rest.
+// How far a shadow runs from the feet without a gap. A real one starts at the feet, a tree's shadow nearby often doesn't.
+function unbroken(o, a) {
+  let end = 0; const X = Math.cos(a), Y = Math.sin(a);
+  for (let d = TALL * .15; d < SV * .5; d++) { let hit = 0; for (let e = -2; e <= 2; e++) { const u = Math.round(SV * .5 + X * d - Y * e), v = Math.round(SV * .45 + Y * d + X * e); if (u >= 0 && v >= 0 && u < SV && v < SV && o.r[v * SV + u] > 0) hit = 1; } if (hit) end = d; else if (d - Math.max(end, TALL * .15) > 4) break; }
+  return end;
+}
+// Finds the shadows of a group. Everyone votes on the sun's direction, which sorts out shadows of trees and poles.
 export async function shadows(src, group) {
-  for (const p of group) if (!('own' in p)) { p.own = await shadow(src, p, p.mask).catch(() => null); }
-  const suns = group.map(p => p.own?.sun).filter(Boolean); let main = null; if (suns.length) { const near = (a, b) => Math.cos(a.a - b.a) > .8, fans = suns.map(s => suns.filter(t => near(s, t)).length), top = suns[fans.indexOf(Math.max(...fans))], team = suns.filter(t => near(top, t)), lens = team.map(t => t.len).sort((a, b) => a - b); if (suns.length === 1 || team.length > 1) main = { a: Math.atan2(team.reduce((s, t) => s + Math.sin(t.a), 0), team.reduce((s, t) => s + Math.cos(t.a), 0)), len: lens[lens.length >> 1], team }; }
-  for (const p of group) { const s = p.own?.sun, ok = s && (!main || main.team.includes(s)); p.sh = [ok || (p.own && !s) ? p.own : null, main && (p.feet ||= feet(p.mask)) ? along(src, p.mask, p.feet, ok ? { a: s.a, len: s.len * .9 } : main) : null].filter(Boolean); }
+  for (const p of group) if (!('own' in p)) { p.own = await shadow(src, p, p.mask).catch(() => null); p.feet = feet(p.mask); }
+  const vote = new Float32Array(36), found = group.filter(p => p.own), big = Math.max(1, ...found.map(p => p.feet ? p.feet.tall : 1)); // larger people are seen more clearly, so they count more
+  for (const p of found) for (let i = 0; i < 36; i++) vote[i] += Math.min(1, p.own.turn[i] / 60) * Math.min(1, unbroken(p.own, (i + .5) / 18 * Math.PI) / TALL) * (p.feet ? p.feet.tall : 1) / big;
+  const top = vote.indexOf(Math.max(...vote)), main = found.length && vote[top] > .25 ? (top + .5) / 18 * Math.PI : null, near = i => Math.min((i - top + 36) % 36, (top - i + 36) % 36) <= 3, len = main == null ? 0 : found.map(p => extent(p.own, main)).filter(v => v > .25).sort((a, b) => a - b), mid = len.length ? len[len.length * .7 | 0] : 0;
+  for (const p of group) {
+    if (main == null || !mid) { p.sh = p.own ? [paint(p.own)] : []; continue; } let best = 0; if (p.own) p.own.turn.forEach((v, i) => { if (v > p.own.turn[best]) best = i; });
+    // someone beside a wall can have a shadow that goes another way
+    if (p.own && !near(best) && p.own.turn[best] > 60 && Math.max(...p.own.turn.filter((_, i) => near(i))) < p.own.turn[best] * .25) { p.sh = [paint(p.own, (best + .5) / 18 * Math.PI)]; continue; }
+    p.sh = [p.own && paint(p.own, main), p.feet && along(src, p.mask, p.feet, { a: main, len: Math.max(mid, p.own ? extent(p.own, main) * .9 : 0) })].filter(Boolean);
+  }
 }
 // Thin things they hold (poles, straps, leashes): narrow, high-contrast lines joined to the outline
 export function held(src, b, m) {

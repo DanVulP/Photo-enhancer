@@ -51,6 +51,8 @@ export async function enhance(shot, blank, src) {
   const m = await load(), at = () => ({ ...blank }), first = shot(at()), a0 = measure(first), dl = predict(m, features(first, a0)), goal = a0.map((v, i) => v + dl[i]), mono = a0[9] < .025;
   // One strong color (oranges, a red wall) is the subject, not a cast, so white balance holds back and color is not drained
   const cast = clamp(1.6 - a0[9] * 2.6, .15, 1); goal[7] = a0[7] + dl[7] * cast; goal[8] = a0[8] + dl[8] * cast; goal[9] = Math.max(goal[9], a0[9] * .96); if (mono) for (const i of [7, 8, 9]) goal[i] = a0[i];
+  // White that is already blown out holds no detail, so darkening it would only turn it gray
+  if (a0[4] > .9) goal[4] = Math.max(goal[4], .84); if (a0[5] > .95) goal[5] = Math.max(goal[5], .92); if (a0[6] > .97) goal[6] = Math.max(goal[6], .955);
   const y = await reach(shot, blank, goal);
   const o = {}; for (const [k] of P) o[k] = k === 'exposure' ? Math.round(y[k] * 20) / 20 : Math.round(y[k]);
   // Color grade: warmth in the bright parts against cooler shadows, lighter when the photo already has strong color
