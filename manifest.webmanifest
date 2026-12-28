@@ -1,0 +1,50 @@
+{
+ "name": "Photo darkroom",
+ "short_name": "Darkroom",
+ "description": "Edit photos, remove people, install LUTs and compress pictures, all on your device.",
+ "id": "./",
+ "start_url": "./",
+ "scope": "./",
+ "display": "standalone",
+ "background_color": "#191919",
+ "theme_color": "#191919",
+ "categories": [
+  "photo"
+ ],
+ "icons": [
+  {
+   "src": "icons/192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "icons/512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  },
+  {
+   "src": "icons/maskable.png",
+   "sizes": "512x512",
+   "type": "image/png",
+   "purpose": "maskable"
+  }
+ ],
+ "share_target": {
+  "action": "share",
+  "method": "POST",
+  "enctype": "multipart/form-data",
+  "params": {
+   "files": [
+    {
+     "name": "photos",
+     "accept": [
+      "image/*",
+      ".dng",
+      ".cube",
+      ".zip"
+     ]
+    }
+   ]
+  }
+ }
+}

@@ -1,0 +1,11 @@
+Third-party parts used by this editor
+MI-GAN inpainting model: Picsart AI Research. EfficientDet-Lite0 and MagicTouch models, MediaPipe Tasks Vision 0.10.21: Google, Apache-2.0.
+ONNX Runtime Web 1.31.1: Microsoft, MIT. fflate 0.8.4, gifenc 1.0.3, pako, UTIF.js, ag-psd: MIT.
+jSquash codecs (MozJPEG, libwebp, libavif, libjxl): Apache-2.0 and the BSD-style licenses of each codec.
+libheif-js 1.23.7: LGPL-3.0, https://github.com/catdad-experiments/libheif-js
+libraw-wasm 1.6.0: ISC, with LibRaw under LGPL-2.1 or CDDL-1.0, https://github.com/ybouane/LibRaw-Wasm (vendor/raw/worker.js was changed to run without eval)
+Sample photo: "moments for oneself IV" by Procsilas Moscas, CC BY 2.0, https://www.flickr.com/photos/procsilas/15128786
+
+
+Auto enhance model (models/auto-1.json)
+Trained for this app on measurements of about 2,600 photos from Open Images (V7 validation set), each listed there as CC BY 2.0. No photo is included in the model file.

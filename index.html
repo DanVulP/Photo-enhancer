@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Photo darkroom</title>
+<meta name="description" content="Edit photos, remove people, install LUTs and compress pictures, all on your device.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="app.css">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#191919">
+<meta name="robots" content="noindex">
+<link rel="icon" href="icons/192.png">
+<link rel="apple-touch-icon" href="icons/apple.png">
+</head><body data-tool="edit" data-sec="light">
+<header>
+  <button id="open" class="main">Open photos</button>
+  <span id="fname"></span>
+  <button id="update" hidden>Update app</button>
+  <button id="install" hidden>Install app</button>
+  <button id="undo" class="ic" aria-label="Undo" title="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 7 4 12l5 5M4.5 12H15a5 5 0 0 1 0 10h-2"/></svg></button>
+  <button id="redo" class="ic" aria-label="Redo" title="Redo (Ctrl+Shift+Z)"><svg viewBox="0 0 24 24"><path d="m15 7 5 5-5 5M19.500 12H9a5 5 0 0 0 0 10h2"/></svg></button>
+  <button id="cmp" class="ic" aria-pressed="false" aria-label="Compare before and after" title="Before and after (Y)"><svg viewBox="0 0 24 24"><path d="M12 3v18M4 5h5v14H4zM15 5h5v14h-5z"/></svg></button>
+</header>
+<main id="stage" tabindex="0" aria-label="Photo">
+  <canvas id="view"></canvas><canvas id="over"></canvas>
+  <div id="split" hidden><i></i></div>
+  <div id="tagB" class="tag" hidden>Before</div><div id="tagA" class="tag" hidden>After</div>
+  <div id="zoom"><button id="zfit">Fit</button><button id="z100">100%</button></div>
+  <div id="credit"></div>
+  <div id="busy" role="status" hidden><b></b><progress max="1"></progress></div>
+  <div id="toast" role="status" hidden><span></span><button aria-label="Dismiss">Close</button></div>
+  <div id="drop" hidden>Drop to open</div>
+</main>
+<nav id="strip" aria-label="Open photos"></nav>
+<aside id="panel">
+  <section data-t="edit" id="pEdit">
+    <div id="hist"><canvas id="histo" width="512" height="128" role="img" aria-label="Histogram"></canvas></div>
+    <div class="row acts"><button id="auto" class="main" title="Auto enhance (A)">Auto</button><button id="bw" aria-pressed="false">Black and white</button><button id="copy">Copy edits</button><button id="paste" disabled>Paste</button><button id="reset">Reset</button></div>
+    <div id="autoBox" hidden></div>
+    <div id="chips" role="tablist"></div>
+    <div id="secs"></div>
+  </section>
+  <section data-t="crop">
+    <h2>Crop and straighten</h2>
+    <div class="row" id="ratios"></div>
+    <div id="angleBox"></div>
+    <div class="row"><button id="rotl">Rotate left</button><button id="rotr">Rotate right</button><button id="fliph">Flip across</button><button id="flipv">Flip down</button></div>
+    <div class="row"><button id="cropReset">Reset crop</button><button id="cropDone" class="main">Done</button></div>
+  </section>
+  <section data-t="remove">
+    <h2>Remove people and objects</h2>
+    <p id="rmHint">Find people marks everyone in the photo. Tap a person to choose them, or tap or brush over anything else you want gone.</p>
+    <div class="row"><button id="find" class="main">Find people</button><button id="allp" hidden>Select all</button></div>
+    <div class="seg" id="rmode" role="radiogroup" aria-label="Selection tool"><button role="radio" data-m="tap" aria-checked="true">Tap</button><button role="radio" data-m="brush" aria-checked="false">Brush</button><button role="radio" data-m="erase" aria-checked="false">Unbrush</button></div>
+    <label class="chk"><input id="shad" type="checkbox" checked> Include their shadows</label>
+    <div id="brushBox"></div>
+    <div class="row"><button id="rmClear">Clear selection</button><button id="rmGo" class="main" disabled>Remove selected</button></div>
+    <p class="note">Brush over anything the outline missed, such as a bag strap, pole or reflection. The first use downloads about 75 MB. Your photo never leaves this device.</p>
+  </section>
+  <section data-t="looks">
+    <h2>LUTs</h2>
+    <div class="row"><button id="lutAdd" class="main">Install LUTs</button><button id="lutExport">Save my edit as a LUT</button></div>
+    <div id="lutAmtBox"></div>
+    <div id="luts" class="grid"></div>
+    <p class="note">Installs .cube, .3dl, HALD .png and zip packs, plus Lightroom .xmp presets. Free packs to download: <a href="https://rawpedia.rawtherapee.com/Film_Simulation" target="_blank" rel="noopener">RawTherapee film simulations</a>, <a href="https://gmic.eu/color_presets" target="_blank" rel="noopener">G'MIC color presets</a>.</p>
+    <h2>Presets</h2>
+    <div class="row"><input id="pname" maxlength="40" placeholder="Preset name" aria-label="Preset name"><button id="psave">Save my edit</button></div>
+    <div id="presets" class="grid"></div>
+  </section>
+  <section data-t="export">
+    <h2>Save photo</h2>
+    <div class="seg" id="emode" role="radiogroup" aria-label="Kind of file"><button role="radio" data-m="small" aria-checked="true">Compressed</button><button role="radio" data-m="full" aria-checked="false">Uncompressed</button></div>
+    <label class="fld">Format <select id="fmt"></select></label>
+    <div id="qBox"></div>
+    <label class="fld" id="limBox">Keep each file under <span><input id="lim" type="number" min="0.02" step="0.1" inputmode="decimal" placeholder="No limit"> MB</span></label>
+    <label class="fld">Photo size <select id="sizeSel"></select></label>
+    <div id="szBox"></div>
+    <div class="fld wh" id="whBox"><label>Width <input id="ow" type="number" min="1" max="20000" step="1" inputmode="numeric"></label><span aria-hidden="true">&times;</span><label>Height <input id="oh" type="number" min="1" max="20000" step="1" inputmode="numeric"></label><span>px</span></div>
+    <label class="chk" id="lockBox"><input id="lock" type="checkbox"> Keep the photo's proportions</label>
+    <label class="fld" id="howBox">If the shape differs <select id="how"><option value="fill">Crop the edges</option><option value="pad">Add a white border</option><option value="stretch">Stretch to fit</option></select></label>
+    <label class="chk" id="exBox"><input id="exif" type="checkbox"> Keep camera details and location</label>
+    <div id="est"></div>
+    <div class="row"><button id="save" class="main">Save photo</button><button id="saveAll" hidden></button></div>
+    <p class="note" id="fmtNote"></p>
+  </section>
+</aside>
+<nav id="rail" aria-label="Tools"></nav>
+<input id="file" type="file" multiple hidden><input id="lutFile" type="file" multiple hidden accept=".cube,.3dl,.xmp,.png,.zip">
+<script type="module" src="js/app.js"></script>
+<script type="module" src="js/pwa.js"></script>
+</body></html>
