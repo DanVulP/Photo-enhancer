@@ -34,11 +34,9 @@ export function noise(src) {
   for (let by = 1; by + 16 < S; by += 16) for (let bx = 1; bx + 16 < S; bx += 16) { let s = 0, m = 0; for (let j = by; j < by + 15; j++) for (let i = bx; i < bx + 15; i++) { s += Math.abs(L(i - 1, j - 1) + L(i + 1, j - 1) + L(i - 1, j + 1) + L(i + 1, j + 1) - 2 * (L(i, j - 1) + L(i, j + 1) + L(i - 1, j) + L(i + 1, j)) + 4 * L(i, j)); m += L(i, j); } m /= 225; if (m > 12 && m < 243) v.push(s / 225 * Math.sqrt(Math.PI / 2) / 6); }
   if (v.length < 8) return 0; v.sort((a, b) => a - b); return v[v.length * .2 | 0];
 }
-// shot(settings) renders the photo small with those settings. Returns the slider values Auto chose.
-export async function enhance(shot, blank, src) {
-  const m = await load(), at = () => ({ ...blank }), first = shot(at()), a0 = measure(first), dl = predict(m, features(first, a0)), goal = a0.map((v, i) => v + dl[i]), n = P.length, mono = a0[9] < .025;
-  // One strong color (oranges, a red wall) is the subject, not a cast, so white balance holds back and color is not drained
-  const cast = clamp(1.6 - a0[9] * 2.6, .15, 1); goal[7] = a0[7] + dl[7] * cast; goal[8] = a0[8] + dl[8] * cast; goal[9] = Math.max(goal[9], a0[9] * .96); if (mono) for (const i of [7, 8, 9]) goal[i] = a0[i];
+// Moves the sliders until the picture measures like the goal
+async function reach(shot, blank, goal) {
+  const n = P.length, at = () => ({ ...blank });
   const put = x => { const o = at(); P.forEach(([k, s, lo, hi], i) => o[k] = clamp(x[i] * s, lo, hi)); return o; }, res = x => { const v = measure(shot(put(x))); return [...v.map((q, i) => (q - goal[i]) / TOL[i]), ...x.map(q => q * .55)]; }, cost = r => r.reduce((s, v) => s + (Math.abs(v) < 1.5 ? v * v : 3 * Math.abs(v) - 2.25), 0);
   let x = new Array(n).fill(0), r = res(x), c = cost(r), mu = .3;
   for (let it = 0; it < 7; it++) {
@@ -46,11 +44,29 @@ export async function enhance(shot, blank, src) {
     for (let t = 0; t < 4 && !ok; t++) { const M = P.map((_, i) => P.map((_, j) => { let s = i === j ? mu : 0; for (let k = 0; k < r.length; k++) s += J[i][k] * J[j][k] * W[k]; return s; })), g = P.map((_, i) => { let s = 0; for (let k = 0; k < r.length; k++) s -= J[i][k] * r[k] * W[k]; return s; }), st = solve(M, g), z = x.map((v, i) => clamp(v + clamp(st[i], -.8, .8), P[i][2] / P[i][1], P[i][3] / P[i][1])), q = res(z), e = cost(q); if (e < c) { gain = (c - e) / c; x = z; r = q; c = e; mu *= .4; ok = true; } else mu *= 4; }
     if (!ok || gain < .015) break;
   }
-  const o = {}, y = put(x); for (const [k] of P) o[k] = k === 'exposure' ? Math.round(y[k] * 20) / 20 : Math.round(y[k]);
+  return put(x);
+}
+// shot(settings) renders the photo small with those settings. Returns the slider values Auto chose.
+export async function enhance(shot, blank, src) {
+  const m = await load(), at = () => ({ ...blank }), first = shot(at()), a0 = measure(first), dl = predict(m, features(first, a0)), goal = a0.map((v, i) => v + dl[i]), mono = a0[9] < .025;
+  // One strong color (oranges, a red wall) is the subject, not a cast, so white balance holds back and color is not drained
+  const cast = clamp(1.6 - a0[9] * 2.6, .15, 1); goal[7] = a0[7] + dl[7] * cast; goal[8] = a0[8] + dl[8] * cast; goal[9] = Math.max(goal[9], a0[9] * .96); if (mono) for (const i of [7, 8, 9]) goal[i] = a0[i];
+  const y = await reach(shot, blank, goal);
+  const o = {}; for (const [k] of P) o[k] = k === 'exposure' ? Math.round(y[k] * 20) / 20 : Math.round(y[k]);
   // Color grade: warmth in the bright parts against cooler shadows, lighter when the photo already has strong color
   const q = colors(shot({ ...at(), ...o })), f = clamp(1.25 - q.sat * 1.6, .45, 1), R = Math.round;
   if (mono) { o.temp = o.tint = o.vibrance = o.saturation = 0; }
   o.grade = mono ? structuredClone(blank.grade) : [[q.leaf > .25 ? 195 : 215, R(15 * f), 0], [32, R((q.skin > .06 ? 7 : 4) * f), 0], [q.warm < -.12 ? 50 : 42, R((q.warm > .18 ? 6 : 10) * f * clamp(1.25 - q.hi * 1.6, .45, 1)), 0]]; o.gradeBal = 0;
   o.mix = Array.from({ length: 8 }, () => [0, 0, 0]); if (q.sky > .05) { const s = clamp(q.sky * 4, .4, 1); o.mix[5] = [0, R(12 * s), R(-14 * s)]; o.mix[4] = [R(6 * s), R(6 * s), R(-8 * s)]; } if (q.leaf > .08) { o.mix[3] = [0, 6, -5]; o.mix[2] = [4, 0, 0]; } if (q.skin > .06) o.mix[1] = [0, q.sat > .35 ? -6 : 0, 6];
   const s = src ? noise(src) : 0; o.nr = R(clamp((s - 2) * 7, 0, 45)); o.cnr = R(clamp((s - 1.2) * 12, 0, 60)); o.sharpen = R(clamp(28 - s * 3, 8, 28)); return o;
+}
+
+// The average color of the dark, middle and bright parts, apart from their brightness
+function zones({ w, h, d }) { const z = [0, 1, 2].map(() => [0, 0, 0, 0]); for (let i = 0; i < w * h * 4; i += 4) { const y = (d[i] * .2126 + d[i + 1] * .7152 + d[i + 2] * .0722) / 255, q = z[y < .33 ? 0 : y < .66 ? 1 : 2]; for (let c = 0; c < 3; c++) q[c] += d[i + c] / 255 - y; q[3]++; } return z.map(q => q[3] > w * h * .02 ? [q[0] / q[3], q[1] / q[3], q[2] / q[3]] : null); }
+// Finds slider values that give this photo the light, contrast and color mood of another one
+export async function match(shot, blank, ref) {
+  const a0 = measure(shot({ ...blank })), b = measure(ref), mono = b[9] < .02, pull = [.85, .85, .8, .75, .8, .85, .85, .55, .55, .75, .3, .6], y = await reach(shot, blank, a0.map((v, i) => v + (b[i] - v) * pull[i])), o = {};
+  for (const [k] of P) o[k] = k === 'exposure' ? Math.round(y[k] * 20) / 20 : Math.round(y[k]); if (mono) return { ...o, temp: 0, tint: 0, bw: true };
+  const m = zones(shot({ ...blank, ...o })), z = zones(ref);
+  o.grade = [0, 1, 2].map(i => { if (!m[i] || !z[i]) return [0, 0, 0]; const e = [0, 1, 2].map(c => (z[i][c] - m[i][c]) * .8), lo = Math.min(...e), hi = Math.max(...e), D = hi - lo; if (D < .008) return [0, 0, 0]; const [r, g, q] = e, H = 60 * (hi === r ? ((g - q) / D + 6) % 6 : hi === g ? (q - r) / D + 2 : (r - g) / D + 4); return [Math.round(H) % 360, Math.round(clamp(D / .38 * 100, 0, 45)), 0]; }); o.gradeBal = 0; o.bw = false; return o;
 }

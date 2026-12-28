@@ -26,7 +26,7 @@
   <div id="tagB" class="tag" hidden>Before</div><div id="tagA" class="tag" hidden>After</div>
   <div id="zoom"><button id="zfit">Fit</button><button id="z100">100%</button></div>
   <div id="credit"></div>
-  <div id="busy" role="status" hidden><b></b><progress max="1"></progress></div>
+  <div id="busy" role="status" hidden><b></b><progress max="1"></progress><button id="busyStop" hidden>Cancel</button></div>
   <div id="toast" role="status" hidden><span></span><button aria-label="Dismiss">Close</button></div>
   <div id="drop" hidden>Drop to open</div>
 </main>
@@ -54,15 +54,41 @@
     <label class="chk"><input id="shad" type="checkbox" checked> Include their shadows</label>
     <div id="brushBox"></div>
     <div class="row"><button id="rmClear">Clear selection</button><button id="rmGo" class="main" disabled>Remove selected</button></div>
-    <p class="note">Brush over anything the outline missed, such as a bag strap, pole or reflection. The first use downloads about 75 MB. Your photo never leaves this device.</p>
+    <p class="note">Brush over anything the outline missed, such as a bag strap, pole or reflection. The first use downloads about 100 MB. A large area can take a minute or two on a phone. Your photo never leaves this device.</p>
+  </section>
+  <section data-t="ai">
+    <h2>Photo scanner</h2>
+    <p>Finds out what kind of photo this is and suggests what would make it better.</p>
+    <div class="row"><button id="scan" class="main">Scan this photo</button></div>
+    <div id="scanOut" hidden>
+      <label class="fld">Style <select id="style"></select></label><p class="note" id="sure"></p>
+      <ul id="advice"></ul>
+      <div class="row"><button id="allFix" class="main"></button></div>
+      <h3>Looks that suit it</h3><div id="forStyle" class="grid"></div>
+      <h3>Next time you shoot</h3><ul id="tips"></ul>
+    </div>
+    <h2>Denoise</h2>
+    <p>Removes grain from low-light and high-ISO photos while keeping edges and texture.</p>
+    <div class="row"><button id="dnGo" class="main">Denoise this photo</button></div><div id="dnBox" hidden></div>
+    <h2>Super Resolution</h2>
+    <p>Enlarges the photo, with your crop, and rebuilds crisp edges. It opens as a new photo.</p>
+    <div class="seg" id="srBy" role="radiogroup" aria-label="How much larger"><button role="radio" data-m="2">2&times;</button><button role="radio" data-m="4">4&times;</button></div>
+    <p class="note" id="srInfo"></p><div class="row"><button id="srGo" class="main">Enlarge</button></div>
+    <p class="note">These run on this device, so your photo is never uploaded. The first use downloads about 12 MB for the scanner, 60 MB for Denoise and 20 MB for Super Resolution. Large photos can take several minutes on a phone.</p>
   </section>
   <section data-t="looks">
+    <h2>Looks</h2>
+    <div id="lookBox" hidden></div>
+    <div id="looks"></div>
+    <h2>Match a photo you like</h2>
+    <p>Pick any photo whose mood you like. Its light, colors and grading are copied to yours.</p>
+    <div class="row"><button id="matchGo">Choose a photo to match</button></div>
     <h2>LUTs</h2>
     <div class="row"><button id="lutAdd" class="main">Install LUTs</button><button id="lutExport">Save my edit as a LUT</button></div>
     <div id="lutAmtBox"></div>
     <div id="luts" class="grid"></div>
     <p class="note">Installs .cube, .3dl, HALD .png and zip packs, plus Lightroom .xmp presets. Free packs to download: <a href="https://rawpedia.rawtherapee.com/Film_Simulation" target="_blank" rel="noopener">RawTherapee film simulations</a>, <a href="https://gmic.eu/color_presets" target="_blank" rel="noopener">G'MIC color presets</a>.</p>
-    <h2>Presets</h2>
+    <h2>My presets</h2>
     <div class="row"><input id="pname" maxlength="40" placeholder="Preset name" aria-label="Preset name"><button id="psave">Save my edit</button></div>
     <div id="presets" class="grid"></div>
   </section>
@@ -82,9 +108,18 @@
     <div class="row"><button id="save" class="main">Save photo</button><button id="saveAll" hidden></button></div>
     <p class="note" id="fmtNote"></p>
   </section>
+  <p class="foot"><button id="aboutGo" class="link">About and licenses</button></p>
 </aside>
 <nav id="rail" aria-label="Tools"></nav>
-<input id="file" type="file" multiple hidden><input id="lutFile" type="file" multiple hidden accept=".cube,.3dl,.xmp,.png,.zip">
+<dialog id="about" aria-labelledby="aboutT">
+  <h2 id="aboutT">About Photo darkroom</h2>
+  <p><b id="owner"></b> All rights reserved. This covers the app's own code, design and looks.</p>
+  <p>Your photos stay on this device. The app is built with the parts below, which belong to their authors and are used under their own licenses.</p>
+  <div id="parts"></div>
+  <div class="row"><button id="fullText">Show full license texts</button><button id="aboutX" class="main">Close</button></div>
+  <pre id="full" hidden tabindex="0"></pre>
+</dialog>
+<input id="file" type="file" multiple hidden><input id="matchFile" type="file" accept="image/*" hidden><input id="lutFile" type="file" multiple hidden accept=".cube,.3dl,.xmp,.png,.zip">
 <script type="module" src="js/app.js"></script>
 <script type="module" src="js/pwa.js"></script>
 </body></html>

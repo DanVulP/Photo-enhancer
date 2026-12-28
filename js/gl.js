@@ -69,18 +69,19 @@ void main(){
     c+=clamp(md*texAmt*1.3,-.2,.2);
   }
   // haze: lift the veil estimated from the darkest channel nearby
-  if(dehaze>0.){ float h=clamp(B.a,0.,.95)*dehaze*.85; c=max((c-h)/(1.-h),0.); float hb=h; B.rgb=max((B.rgb-hb)/(1.-hb),0.); c=mix(vec3(Y(c)),c,1.+dehaze*.12); }
+  if(dehaze>0.){ float h=clamp(B.a,0.,.95)*dehaze*.62; c=max((c-h)/(1.-h),0.); float hb=h; B.rgb=max((B.rgb-hb)/(1.-hb),0.); c=mix(vec3(Y(c)),c,1.+dehaze*.12); }
   else if(dehaze<0.) { c=mix(c,vec3(.86),-dehaze*.45); B.rgb=mix(B.rgb,vec3(.86),-dehaze*.45); }
   c=expose(max(c,0.)); vec3 b=expose(B.rgb);
   float L=Y(c), Lb=Y(b), m=clamp(mix(L,Lb,.65),0.,1.), N=L;
   N*=exp2(shadows*1.35*pow(1.-m,3.)*(shadows>0.?smoothstep(0.,.08,L)*.35+.65:1.));
-  N*=exp2(highlights*(highlights<0.?.75:.4)*pow(m,2.6));
+  N*=exp2(highlights*(highlights<0.?.75*(1.-.4*smoothstep(.88,1.,L)):.4)*pow(m,2.6)); // blown areas stay light instead of turning grey
   N*=1.+whites*.28*pow(clamp(L,0.,1.),2.);
   N+=blacks*.16*pow(1.-clamp(L,0.,1.),4.);
-  if(local>.5) N+=clamp((L-Lb)*clarity*.75,-.25,.25)*(1.-pow(abs(2.*clamp(L,0.,1.)-1.),3.));
+  if(local>.5) { float d=L-Lb; N+=d/(1.+3.2*abs(d))*clarity*.8*(1.-pow(abs(2.*clamp(L,0.,1.)-1.),3.)); }
   float x=clamp(N,0.,1.), S=x*x*(3.-2.*x);
   N = contrast>0. ? mix(N,S,contrast*.85) : mix(N,.48+(N-.48)*.45,-contrast);
-  c = L>.001 ? c*(max(N,0.)/L) : c+max(N,0.);
+  // lifting dark colors raises their saturation less than their brightness, so deep reds and blues do not glow
+  { float k=max(N,0.)/max(L,.001); c = L>.001 ? max(max(N,0.)+(c-L)*(k>1.?pow(k,.5):k),0.) : c+max(N,0.); }
   { float over=max(c.r,max(c.g,c.b)); if(over>1.){ float y=min(Y(c),1.); c=mix(vec3(y),c,clamp((1.-y)/(over-y+1e-4),0.,1.)*.6+.4*step(over,1.)); } }
   c=clamp(c,0.,1.);
   c=vec3(texture(curve,vec2(c.r*.99609+.00195,.5)).r,texture(curve,vec2(c.g*.99609+.00195,.5)).g,texture(curve,vec2(c.b*.99609+.00195,.5)).b);
