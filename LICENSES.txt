@@ -16,7 +16,8 @@ Sample photo
 "moments for oneself IV" by Procsilas Moscas, CC BY 2.0, https://www.flickr.com/photos/procsilas/15128786, resized.
 
 ==============================================================================
-NAFNet (models/nafnet-*.json). Weights stored with 8-bit rounding.
+NAFNet (models/nafnet-*.json for Denoise, models/deblur-*.json for Fix blur). Weights stored with 8-bit rounding.
+The Fix blur weights are the GoPro weights by megvii-model, changed by further training for this app.
 ==============================================================================
 
 MIT License

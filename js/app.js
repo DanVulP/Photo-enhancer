@@ -17,10 +17,10 @@ const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; 
 const el = (t, p = {}, ...k) => { const e = Object.assign(document.createElement(t), p); e.append(...k); return e; };
 
 /* ---------- settings ---------- */
-const BASE = { denoise: 0, exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, temp: 0, tint: 0, vibrance: 0, saturation: 0, texture: 0, clarity: 0, dehaze: 0, vignette: 0, grain: 0, sharpen: 0, nr: 0, cnr: 0, bw: false,
+const BASE = { denoise: 0, deblur: 0, exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, temp: 0, tint: 0, vibrance: 0, saturation: 0, texture: 0, clarity: 0, dehaze: 0, vignette: 0, grain: 0, sharpen: 0, nr: 0, cnr: 0, bw: false,
   curve: [0, 1, 2, 3].map(() => [[0, 0], [1, 1]]), mix: Array.from({ length: 8 }, () => [0, 0, 0]), grade: [[220, 0, 0], [30, 0, 0], [45, 0, 0]], gradeBal: 0, lut: null, lutAmt: 100, crop: [0, 0, 1, 1], angle: 0, rot: 0, fx: 1, fy: 1, masks: [] };
 // Kept when a look is applied or edits are reset
-const GEO = ['crop', 'angle', 'rot', 'fx', 'fy', 'denoise'], KEEP = [...GEO, 'masks'], fresh = () => structuredClone(BASE);
+const GEO = ['crop', 'angle', 'rot', 'fx', 'fy', 'denoise', 'deblur'], KEEP = [...GEO, 'masks'], fresh = () => structuredClone(BASE);
 const TEMP = 'linear-gradient(90deg,#3f7fd6,#8a8a8a 67%,#e8b33c)', TINT = 'linear-gradient(90deg,#4caf50,#8a8a8a,#c74fc0)', HUE = 'linear-gradient(90deg,red,#ff0,lime,cyan,blue,magenta,red)';
 const SECS = [
   ['light', 'Light', [['exposure', 'Exposure', -5, 5, .05], ['contrast', 'Contrast'], ['highlights', 'Highlights'], ['shadows', 'Shadows'], ['whites', 'Whites'], ['blacks', 'Blacks']]],
@@ -45,7 +45,7 @@ const tx = async (st, mode, f) => { const d = await db; if (!d) return null; ret
 const saveT = new Map();
 // The areas its masks use, as files
 async function mapBlobs(p, all) { const use = new Set((p.adj.masks || []).flatMap(m => m.ops.map(o => o.k))), out = []; for (const [k, m] of p.maps) if (all || use.has(k)) out.push({ k, blob: m.blob ||= await new Promise(r => m.c.toBlob(r, 'image/png')) }); return out; }
-function keep(p) { if (p.sample) return; clearTimeout(saveT.get(p)); saveT.set(p, setTimeout(async () => { const patches = []; for (const q of p.patches.slice(0, p.np)) patches.push({ x: q.x, y: q.y, blob: q.blob ||= await new Promise(r => q.canvas.toBlob(r, 'image/png')) }); const maps = await mapBlobs(p); if (photos.includes(p)) tx('photos', 'readwrite', s => s.put({ id: p.id, name: p.name, blob: p.blob, dnBlob: p.dnBlob, adj: p.adj, patches, maps, order: p.order, thumb: p.thumb })); }, 700)); }
+function keep(p) { if (p.sample) return; clearTimeout(saveT.get(p)); saveT.set(p, setTimeout(async () => { const patches = []; for (const q of p.patches.slice(0, p.np)) patches.push({ x: q.x, y: q.y, blob: q.blob ||= await new Promise(r => q.canvas.toBlob(r, 'image/png')) }); const maps = await mapBlobs(p); if (photos.includes(p)) tx('photos', 'readwrite', s => s.put({ id: p.id, name: p.name, blob: p.blob, dnBlob: p.dnBlob, dbBlob: p.dbBlob, first: p.first, adj: p.adj, patches, maps, order: p.order, thumb: p.thumb })); }, 700)); }
 
 /* ---------- messages ---------- */
 let toastT; const toast = (m, ms = 6000) => { $('toast').hidden = false; $('toast').firstElementChild.textContent = m; clearTimeout(toastT); toastT = setTimeout(() => $('toast').hidden = true, ms); };
@@ -99,19 +99,21 @@ let cKey, cVal; function curveBytes(c) { const k = JSON.stringify(c); if (k === 
 const snap = p => JSON.stringify([p.adj, p.np]);
 function commit() { const p = cur; if (!p) return; const s = snap(p); if (p.hist[p.hi] === s) return; if (tool === 'ai') setTimeout(aiUi); p.hist.length = p.hi + 1; p.hist.push(s); if (p.hist.length > 120) p.hist.shift(); p.hi = p.hist.length - 1; p.dirtyOut = true; hbtn(); keep(p); clearTimeout(p.tt); p.tt = setTimeout(() => thumb(p), 400); }
 const hbtn = () => { $('undo').disabled = !cur || cur.hi <= 0; $('redo').disabled = !cur || cur.hi >= cur.hist.length - 1; $('paste').disabled = !clip; };
-function step(d) { const p = cur; if (!p?.base || !$('busy').hidden || p.hi + d < 0 || p.hi + d >= p.hist.length) return; p.hi += d; const [a, n] = JSON.parse(p.hist[p.hi]); p.adj = a; if (n !== p.np || a.denoise !== p.dnAt) { p.np = n; bake(p); source(p.base); clearSel(); } hbtn(); sync(); draw(); keep(p); lookPics(); estimate(); clearTimeout(p.tt); p.tt = setTimeout(() => thumb(p), 400); }
-function bake(p) { const x = p.base.getContext('2d'); x.clearRect(0, 0, p.base.width, p.base.height); x.drawImage(p.orig, 0, 0); if (p.dn && p.adj.denoise) { x.globalAlpha = p.adj.denoise / 100; x.drawImage(p.dn, 0, 0, p.base.width, p.base.height); x.globalAlpha = 1; } p.dnAt = p.adj.denoise; for (const q of p.patches.slice(0, p.np)) x.drawImage(q.canvas, q.x, q.y); }
+function step(d) { const p = cur; if (!p?.base || !$('busy').hidden || p.hi + d < 0 || p.hi + d >= p.hist.length) return; p.hi += d; const [a, n] = JSON.parse(p.hist[p.hi]); p.adj = a; if (n !== p.np || a.denoise !== p.dnAt || a.deblur !== p.dbAt) { p.np = n; bake(p); source(p.base); clearSel(); } hbtn(); sync(); draw(); keep(p); lookPics(); estimate(); clearTimeout(p.tt); p.tt = setTimeout(() => thumb(p), 400); }
+// Denoise and Fix blur each start from what the other left, so they are drawn in the order they were made
+const layers = p => { const a = [[p.dn, p.adj.denoise], [p.db, p.adj.deblur]]; return p.first === 'db' ? a.reverse() : a; };
+function bake(p) { const x = p.base.getContext('2d'); x.clearRect(0, 0, p.base.width, p.base.height); x.drawImage(p.orig, 0, 0); for (const [c, v] of layers(p)) if (c && v) { x.globalAlpha = v / 100; x.drawImage(c, 0, 0, p.base.width, p.base.height); } x.globalAlpha = 1; p.dnAt = p.adj.denoise; p.dbAt = p.adj.deblur; for (const q of p.patches.slice(0, p.np)) x.drawImage(q.canvas, q.x, q.y); }
 function thumb(p) { if (p !== cur || !p.base) return; const s = small(p.adj, 160), c = mk(s.w, s.h); c.getContext('2d').putImageData(new ImageData(s.d, s.w, s.h), 0, 0); p.thumb = c.toDataURL('image/jpeg', .8); strip(); keep(p); }
 
 /* ---------- photos ---------- */
-function add(blob, name, more = {}) { const p = { id: more.id || Date.now() + '-' + nextId++, order: more.order ?? Date.now() + nextId, name, blob, adj: Object.assign(fresh(), more.adj), patches: [], np: 0, stored: more.patches || [], dnBlob: more.dnBlob || null, maps: new Map((more.maps || []).map(m => [m.k, m])), dn: null, hist: [], hi: -1, thumb: more.thumb || '', ...(more.sample ? { sample: more.sample } : {}) }; photos.push(p); return p; }
+function add(blob, name, more = {}) { const p = { id: more.id || Date.now() + '-' + nextId++, order: more.order ?? Date.now() + nextId, name, blob, adj: Object.assign(fresh(), more.adj), patches: [], np: 0, stored: more.patches || [], dnBlob: more.dnBlob || null, dbBlob: more.dbBlob || null, first: more.first || 'dn', db: null, maps: new Map((more.maps || []).map(m => [m.k, m])), dn: null, hist: [], hi: -1, thumb: more.thumb || '', ...(more.sample ? { sample: more.sample } : {}) }; photos.push(p); return p; }
 async function load(p) {
-  p.orig = await F.open(p.blob, p.name, MAX, m => toast(m)); for (const q of p.stored) { const b = await createImageBitmap(q.blob), c = mk(b.width, b.height); c.getContext('2d').drawImage(b, 0, 0); p.patches.push({ x: q.x, y: q.y, canvas: c, blob: q.blob }); } p.np = p.patches.length; p.stored = []; for (const m of p.maps.values()) if (!m.c) { const b = await createImageBitmap(m.blob); m.c = mk(b.width, b.height); m.c.getContext('2d').drawImage(b, 0, 0); b.close(); } if (p.dnBlob) p.dn = await createImageBitmap(p.dnBlob);
+  p.orig = await F.open(p.blob, p.name, MAX, m => toast(m)); for (const q of p.stored) { const b = await createImageBitmap(q.blob), c = mk(b.width, b.height); c.getContext('2d').drawImage(b, 0, 0); p.patches.push({ x: q.x, y: q.y, canvas: c, blob: q.blob }); } p.np = p.patches.length; p.stored = []; for (const m of p.maps.values()) if (!m.c) { const b = await createImageBitmap(m.blob); m.c = mk(b.width, b.height); m.c.getContext('2d').drawImage(b, 0, 0); b.close(); } if (p.dnBlob) p.dn = await createImageBitmap(p.dnBlob); if (p.dbBlob) p.db = await createImageBitmap(p.dbBlob);
   if (p.orig.reduced) toast(`This photo is ${p.orig.reduced.join(' by ')} pixels, more than this device can edit at once. It was opened at ${p.orig.width} by ${p.orig.height}.`, 9000);
 }
 let turn = 0;
 async function show(p) {
-  const my = ++turn; if (cur && cur !== p) { cur.orig = null; cur.base = null; cur.dn = null; cur.stored = cur.patches.slice(0, cur.np); const was = cur; for (const q of was.stored) q.blob ||= await new Promise(r => q.canvas.toBlob(r)); was.patches = []; await mapBlobs(was, true); if (my === turn) for (const m of was.maps.values()) m.c = null; }
+  const my = ++turn; if (cur && cur !== p) { cur.orig = null; cur.base = null; cur.dn = null; cur.db = null; cur.stored = cur.patches.slice(0, cur.np); const was = cur; for (const q of was.stored) q.blob ||= await new Promise(r => q.canvas.toBlob(r)); was.patches = []; await mapBlobs(was, true); if (my === turn) for (const m of was.maps.values()) m.c = null; }
   if (my !== turn) return; cur = p; strip(); $('fname').textContent = p.name; $('credit').replaceChildren(); clearSel(); view.z = 0; people = []; K.forget(); eng.clearMasks(); maskAt = null; maskNew = false; mmode = 'move'; showM = false; busy('Opening ' + p.name);
   try { p.patches = []; await load(p); } catch (e) { if (my !== turn) return; busy(); drop(p); toast(p.name + ': ' + e.message, 9000); return; }
   if (my !== turn) { p.stored = p.patches; p.patches = []; p.orig = p.base = null; return; }
@@ -298,7 +300,7 @@ const aiNote = what => m => { if ('load' in m) busy(m.load <= 1 ? 'Downloading t
 $('busyStop').onclick = () => { stopAI(); busy('Stopping'); };
 let scanStyle = null; // the photo it belongs to, the scores, the chosen style, Auto's values and measurements
 function aiUi() {
-  if (!cur?.base) return; const g = geom(cur.adj); $('dnBox').hidden = !cur.dn; $('dnGo').textContent = cur.dn ? 'Denoised' : 'Denoise this photo'; $('dnGo').disabled = !!cur.dn;
+  if (!cur?.base) return; const g = geom(cur.adj); $('dnBox').hidden = !cur.dn; $('dnGo').textContent = cur.dn ? 'Denoised' : 'Denoise this photo'; $('dnGo').disabled = !!cur.dn; $('dbBox').hidden = !cur.db; $('dbGo').textContent = cur.db ? 'Blur fixed' : 'Fix blur in this photo'; $('dbGo').disabled = !!cur.db;
   for (const b of $('srBy').children) b.setAttribute('aria-checked', +b.dataset.m === srBy); const o = srSize(); $('srInfo').textContent = o.k < 1.15 ? `This photo is ${mp(g.w, g.h)}, already about as large as this device can edit. Crop to the part you want first, then enlarge that.` : `${Math.round(g.w)} \u00d7 ${Math.round(g.h)} becomes ${o.w} \u00d7 ${o.h}, ${mp(o.w, o.h)}.${o.cut ? ' That is the largest this device can edit.' : ''}`; $('srGo').disabled = o.k < 1.15; advice();
 }
 const mp = (w, h) => `${(w * h / 1e6).toFixed(w * h < 1e7 ? 1 : 0)} megapixels`;
@@ -316,15 +318,23 @@ function advice() {
   $('sure').textContent = s.i !== s.own ? 'Style chosen by you.' : sure > .75 ? 'Style recognized.' : 'Best guess. Change it if this is not right.';
   const g = geom(cur.adj), rec = SC.tune(s.auto, s.i), list = SC.advise({ now: small({ ...cur.adj, lut: null }, 192), adj: cur.adj, rec, i: s.i, noise: s.noise, sharp: s.sharp, lean: s.lean, mp: g.w * g.h / 1e6, w: Math.round(g.w), h: Math.round(g.h) }), sets = list.filter(q => q.set);
   const put = qs => { for (const q of qs) Object.assign(cur.adj, structuredClone(q.set)); delete cur.adj.auto; sync(); draw(); commit(); };
-  $('advice').replaceChildren(...(list.length ? list.map(q => el('li', {}, el('div', {}, el('b', { textContent: q.t }), el('span', { textContent: q.w })), el('button', { textContent: q.act === 'sr' ? 'Enlarge' : q.act ? 'Clean' : 'Apply', onclick: () => q.act === 'denoise' ? $('dnGo').click() : q.act ? $('srGo').click() : put([q]) }))) : [el('li', {}, el('div', {}, el('b', { textContent: 'Nothing left to fix' }), el('span', { textContent: `The light, color and detail suit ${st.a}. Try a look below for a different mood.` })))]));
+  $('advice').replaceChildren(...(list.length ? list.map(q => el('li', {}, el('div', {}, el('b', { textContent: q.t }), el('span', { textContent: q.w })), el('button', { textContent: q.act === 'sr' ? 'Enlarge' : q.act === 'deblur' ? 'Fix' : q.act ? 'Clean' : 'Apply', onclick: () => q.act === 'denoise' ? $('dnGo').click() : q.act === 'deblur' ? $('dbGo').click() : q.act ? $('srGo').click() : put([q]) }))) : [el('li', {}, el('div', {}, el('b', { textContent: 'Nothing left to fix' }), el('span', { textContent: `The light, color and detail suit ${st.a}. Try a look below for a different mood.` })))]));
   $('allFix').hidden = sets.length < 2; $('allFix').textContent = `Apply all ${sets.length} edits`; $('allFix').onclick = () => put(sets);
   $('tips').replaceChildren(...st.tips.map(t => el('li', { textContent: t }))); $('forStyle').replaceChildren(...st.look.map(n => { const l = look(n), b = el('button', { className: 'lk', onclick: () => useLook(l[1]) }, el('canvas'), el('span', { textContent: n })), q = small({ ...plain(), ...structuredClone(l[1]) }, 150), c = b.firstChild; c.width = q.w; c.height = q.h; c.getContext('2d').putImageData(new ImageData(q.d, q.w, q.h), 0, 0); return el('div', {}, b); }));
 }
 let dnQ; const redn = () => { cancelAnimationFrame(dnQ); dnQ = requestAnimationFrame(() => { if (!cur?.base) return; bake(cur); source(cur.base); draw(); }); }; slider($('dnBox'), 'Denoise strength', 0, 100, 1, () => A().denoise, v => cur && (cur.adj.denoise = v), { def: 80, live: redn });
+slider($('dbBox'), 'Fix blur strength', 0, 100, 1, () => A().deblur, v => cur && (cur.adj.deblur = v), { def: 100, live: redn });
+// The photo with the other AI layer already on it, but without removed people, which are drawn on top later
+function under(p) { const c = sheet(p.orig.width, p.orig.height, p.orig.wide), x = c.getContext('2d'); x.drawImage(p.orig, 0, 0); for (const [l, v] of layers(p)) if (l && v) { x.globalAlpha = v / 100; x.drawImage(l, 0, 0, c.width, c.height); } return c; }
 $('dnGo').onclick = async () => {
   if (!cur?.base || cur.dn || !$('busy').hidden) return; const p = cur, lock = await awake(); busy('Getting ready');
-  try { const bmp = await createImageBitmap(p.orig), r = await work({ kind: 'denoise', bmp, W2: p.orig.width, H2: p.orig.height, quality: .95, wide: p.orig.wide }, [bmp], aiNote('Removing noise')); if (r.stopped || p !== cur) return; p.dn = r.bmp; p.dnBlob = r.blob; p.adj.denoise = 80; bake(p); source(p.base); if (scanStyle?.p === p) scanStyle.noise = 0; sync(); draw(); commit(); lookPics(); toast('Noise removed. Use Denoise strength to bring some grain back.'); }
+  try { const u = under(p), bmp = await createImageBitmap(u); u.width = 0; const r = await work({ kind: 'denoise', bmp, W2: p.orig.width, H2: p.orig.height, quality: .95, wide: p.orig.wide }, [bmp], aiNote('Removing noise')); if (r.stopped || p !== cur) return; p.dn = r.bmp; p.dnBlob = r.blob; p.first = p.db ? 'db' : 'dn'; p.adj.denoise = 80; bake(p); source(p.base); if (scanStyle?.p === p) scanStyle.noise = 0; sync(); draw(); commit(); lookPics(); toast('Noise removed. Use Denoise strength to bring some grain back.'); }
   catch (e) { toast('Denoise did not work: ' + e.message, 9000); } finally { lock?.release?.(); busy(); aiUi(); }
+};
+$('dbGo').onclick = async () => {
+  if (!cur?.base || cur.db || !$('busy').hidden) return; const p = cur, lock = await awake(); busy('Getting ready');
+  try { const u = under(p), bmp = await createImageBitmap(u); u.width = 0; const r = await work({ kind: 'deblur', bmp, W2: p.orig.width, H2: p.orig.height, quality: .95, wide: p.orig.wide }, [bmp], aiNote('Fixing blur')); if (r.stopped || p !== cur) return; p.db = r.bmp; p.dbBlob = r.blob; p.first = p.dn ? 'dn' : 'db'; p.adj.deblur = 100; bake(p); source(p.base); if (scanStyle?.p === p) scanStyle.sharp = SC.crisp(p.base); sync(); draw(); commit(); lookPics(); toast('Blur fixed. Hold the photo to compare, and lower Fix blur strength if it looks overdone.'); }
+  catch (e) { toast('Fix blur did not work: ' + e.message, 9000); } finally { lock?.release?.(); busy(); aiUi(); }
 };
 let srBy = 2; for (const b of $('srBy').children) b.onclick = () => { srBy = +b.dataset.m; aiUi(); };
 function srSize() { const g = geom(cur.adj), k = Math.min(srBy, MAX.edge / Math.max(g.w, g.h), Math.sqrt(MAX.px / (g.w * g.h))); return { k, w: Math.round(g.w * k), h: Math.round(g.h * k), cut: k < srBy - .01 }; }

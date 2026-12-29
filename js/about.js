@@ -3,6 +3,7 @@ export const OWNER = '\u00a9 2026 DanVulP';
 export const PARTS = [
   ['AI models', [
     ['NAFNet (Denoise)', 'megvii-model', 'MIT', 'https://github.com/megvii-research/NAFNet', 'Trained on SIDD smartphone photos.'],
+    ['NAFNet (Fix blur)', 'megvii-model, trained further by DanVulP', 'MIT', 'https://github.com/megvii-research/NAFNet', 'First trained on the GoPro set by Seungjun Nah and others (CC BY 4.0). Then trained on photos in Open Images V7, blurred on purpose. Those photos are by their Flickr authors, CC BY 2.0. None is included here.', 'https://storage.googleapis.com/openimages/web/index.html'],
     ['Real-ESRGAN (Super Resolution)', 'Xintao Wang', 'BSD-3-Clause', 'https://github.com/xinntao/Real-ESRGAN'],
     ['TinyCLIP (photo scanner)', 'Microsoft', 'MIT', 'https://github.com/wkcn/TinyCLIP'],
     ['LaMa (filling removed areas)', 'Samsung Research', 'Apache-2.0', 'https://github.com/advimman/lama', 'Converted and made smaller for this app.'],
