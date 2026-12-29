@@ -762,7 +762,7 @@ Changed for this app: converted to ONNX and stored with smaller numbers.
    limitations under the License.
 
 ==============================================================================
-MediaPipe Tasks Vision, MagicTouch (vendor/mp, models/magic_touch-1.json)
+MediaPipe Tasks Vision, MagicTouch, Selfie Segmenter (vendor/mp, models/magic_touch-1.json, models/outline-1.json)
 ==============================================================================
 
 Apache License

@@ -8,6 +8,7 @@ export const PARTS = [
     ['LaMa (filling removed areas)', 'Samsung Research', 'Apache-2.0', 'https://github.com/advimman/lama', 'Converted and made smaller for this app.'],
     ['YOLOX (finding people)', 'Megvii', 'Apache-2.0', 'https://github.com/Megvii-BaseDetection/YOLOX', 'Converted and made smaller for this app.'],
     ['MagicTouch (outlining people and objects)', 'Google', 'Apache-2.0', 'https://github.com/google-ai-edge/mediapipe'],
+    ['Selfie Segmenter (outlining people in crowds)', 'Google', 'Apache-2.0', 'https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter'],
     ['Shadow finder', 'DanVulP', 'Made for this app', '', 'Learned from artificial shadows on photos in Open Images V7. Those photos are by their Flickr authors, CC BY 2.0. None is included here.', 'https://storage.googleapis.com/openimages/web/index.html'],
     ['White balance finder', 'DanVulP', 'Made for this app', '', 'Learned from photos in Open Images V7, re-colored as if taken in other light. Those photos are by their Flickr authors, CC BY 2.0. None is included here.', 'https://storage.googleapis.com/openimages/web/index.html'],
     ['Auto enhance', 'DanVulP', 'Made for this app', '', 'Learned from measurements of photos in Open Images V7. Those photos are by their Flickr authors, CC BY 2.0. None is included here.', 'https://storage.googleapis.com/openimages/web/index.html']]],
