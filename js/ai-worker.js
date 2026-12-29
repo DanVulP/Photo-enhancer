@@ -81,4 +81,9 @@ async function people(bmp) {
   for (const b of found) { b.x = Math.max(0, b.x); b.y = Math.max(0, b.y); b.w = Math.min(W - b.x, b.w); b.h = Math.min(H - b.y, b.h); if (!keep.some(k => { const i = Math.max(0, Math.min(k.x + k.w, b.x + b.w) - Math.max(k.x, b.x)) * Math.max(0, Math.min(k.y + k.h, b.y + b.h) - Math.max(k.y, b.y)), A = k.w * k.h, B = b.w * b.h; return i / (A + B - i) > .45 || (i / Math.min(A, B) > .8 && Math.min(k.h, b.h) > Math.max(k.h, b.h) * .55); })) keep.push(b); }
   return keep.slice(0, 60);
 }
-self.onmessage = async ({ data: m }) => { try { if (m.bmp) return self.postMessage({ id: m.id, r: await people(m.bmp) }); if (m.shade) return self.postMessage({ id: m.id, r: await shade(m.shade) }); const r = await fill(m); self.postMessage({ id: m.id, r }, [r.data.buffer]); } catch (e) { self.postMessage({ id: m.id, err: String(e?.message || e) }); } };
+// Sky or subject, as how sure the model is at each spot
+async function look(kind, x) {
+  const { ort, ses } = await small(kind, kind === 'sky' ? 8.1e6 : 6.1e6); self.postMessage({ progress: 2 }); const t = (await ses.run({ [ses.inputNames[0]]: new ort.Tensor('float32', x, [1, 3, 320, 320]) }))[ses.outputNames[0]], d = Float32Array.from(t.data), n = t.dims[3];
+  if (kind === 'sky') for (let i = 0; i < d.length; i++) d[i] = 1 / (1 + Math.exp(-d[i])); return { d, n };
+}
+self.onmessage = async ({ data: m }) => { try { if (m.look) return self.postMessage({ id: m.id, r: await look(m.look, m.x) }); if (m.bmp) return self.postMessage({ id: m.id, r: await people(m.bmp) }); if (m.shade) return self.postMessage({ id: m.id, r: await shade(m.shade) }); const r = await fill(m); self.postMessage({ id: m.id, r }, [r.data.buffer]); } catch (e) { self.postMessage({ id: m.id, err: String(e?.message || e) }); } };

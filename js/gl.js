@@ -46,7 +46,7 @@ void main(){ vec4 a=vec4(0.); float w=0.;
   for(int i=-12;i<=12;i++){ float k=exp(-float(i*i)/60.); a+=g(uv+dir*float(i))*k; w+=k; } o=a/w; }`;
 // 4. develop
 const F_DEV = HEAD + `
-uniform sampler2D src, blur, curve; uniform sampler3D lut; uniform vec2 px;
+uniform sampler2D src, blur, curve, mk, orig; uniform sampler3D lut; uniform vec2 px; uniform mat3 mkM; uniform float mkMode, mkAmt, dith;
 uniform float local, split, bw, lutAmt, lutN, sharpR, texR, aspect, seed, noisy;
 uniform float exposure,contrast,highlights,shadows,whites,blacks,vibrance,saturation,texAmt,clarity,dehaze,vignette,grain,sharpen;
 uniform mat3 cm; uniform float cg; uniform vec3 wb, lutMin, lutMax; uniform vec3 mix8[8]; uniform vec3 gr[3]; uniform float grBal;
@@ -71,7 +71,7 @@ float hash(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fr
 float noise(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f); return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y); }
 void main(){
   vec4 s0=texture(src,uv); vec3 c=s0.rgb;
-  if(uv.x<split){ o=vec4(give(c),s0.a); return; }
+  if(uv.x<split){ s0=texture(orig,uv); o=vec4(give(s0.rgb),s0.a); return; }
   vec4 B = local>.5 ? texture(blur,uv) : vec4(c,min(c.r,min(c.g,c.b)));
   if(local>.5 && (sharpen>0. || texAmt!=0.)){
     vec3 a=vec3(0.), t=vec3(0.);
@@ -120,8 +120,13 @@ void main(){
   if(lutAmt>0.){ vec3 q=clamp((c-lutMin)/(lutMax-lutMin),0.,1.); c=mix(c,texture(lut,(q*(lutN-1.)+.5)/lutN).rgb,lutAmt); }
   if(vignette!=0.){ vec2 d=(uv-.5)*vec2(mix(1.,aspect,.5),mix(1.,1./aspect,.5)); float v=smoothstep(.22,.82,length(d)*1.15); c= vignette<0. ? c*(1.+vignette*v*.95) : mix(c,vec3(1.),vignette*v*.85); }
   if(grain>0.){ vec2 g=uv*vec2(aspect,1.)*620.; float n=noise(g+seed)*.6+noise(g*2.1+seed)*.4-.5; float y=Y(c); c+=n*grain*.34*(1.-.7*abs(2.*y-1.)); }
-  o=vec4(give(clamp(c,0.,1.)),s0.a);
+  if(mkMode==1.){ float a=texture(mk,(mkM*vec3(uv,1.)).xy).r*mkAmt; c=mix(s0.rgb,clamp(c,0.,1.),a)+dith*(hash(uv*917.3+seed)-.5)/255.; o=vec4(clamp(c,0.,1.),s0.a); return; }
+  c=give(clamp(c,0.,1.)); if(mkMode==2.) c=mix(c,vec3(1.,.16,.25),texture(mk,(mkM*vec3(uv,1.)).xy).r*.55);
+  o=vec4(c,s0.a);
 }`;
+// 5. a mask: invert, then grow or shrink by cutting a blurred copy above or below its middle
+const F_MASK = HEAD + `uniform sampler2D src; uniform float raw,inv,cut;
+void main(){ vec4 c=texture(src,uv); float a=raw>.5?c.a:c.r; if(inv>.5) a=1.-a; if(cut>0.) a=smoothstep(cut-.1,cut+.1,a); o=vec4(a); }`;
 
 export class Engine {
   constructor(canvas) { this.canvas = canvas; this.init(); }
@@ -132,9 +137,9 @@ export class Engine {
     this.half = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
     const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-    this.P = { geo: this.prog(F_GEO), fit: this.prog(F_FIT), nr: this.prog(F_NR), blur: this.prog(F_BLUR), dev: this.prog(F_DEV) };
+    this.P = { geo: this.prog(F_GEO), fit: this.prog(F_FIT), nr: this.prog(F_NR), blur: this.prog(F_BLUR), dev: this.prog(F_DEV), mask: this.prog(F_MASK) }; this.mk = new Map();
     this.rt = {}; this.luts = new Map(); this.srcTex = null; this.geoKey = '';
-    this.curveTex = this.tex(); this.setCurve(null);
+    this.curveTex = this.tex(); this.setCurve(null); this.flat = this.curveTex; this.curveTex = this.tex(); this.setCurve(null);
     this.noLut = this.makeLut({ n: 2, data: new Float32Array([0,0,0,1,0,0,0,1,0,1,1,0,0,0,1,1,0,1,0,1,1,1,1,1]) });
   }
   prog(fs) {
@@ -206,7 +211,31 @@ export class Engine {
     gl.activeTexture(gl.TEXTURE0);
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); gl.disable(gl.BLEND); gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
-  // opts: {w,h, matrix, full:[w,h] of the finished photo, lut, split, screen, prefix}
+  // The wide blur that local tone, clarity and haze look at
+  soft(from, w, h, pre) {
+    const gl = this.gl, k = 288 / Math.max(w, h), bw = Math.max(8, Math.round(w * k)), bh = Math.max(8, Math.round(h * k));
+    // step down gently first so the wide blur does not alias
+    let cw = w, ch = h, i = 0;
+    while (cw > bw * 3) { cw = Math.max(bw, cw >> 1); ch = Math.max(bh, ch >> 1); const s = this.target(pre + 'ds' + i++, cw, ch); this.draw(this.P.geo, s, { src: from.t, m: [1,0,0,0,1,0,0,0,1], size: [1, 1], up: 0 }); from = s; }
+    const b1 = this.target(pre + 'b1', bw, bh, true), b2 = this.target(pre + 'b2', bw, bh, true);
+    this.draw(this.P.blur, b1, { src: from.t, dir: [1 / bw, 0], first: 1 }); this.draw(this.P.blur, b2, { src: b1.t, dir: [0, 1 / bh], first: 0 });
+    if (pre) for (let j = 0; j < i; j++) this.drop(pre + 'ds' + j);
+    return b2;
+  }
+  drop(name) { const r = this.rt[name]; if (r) { this.gl.deleteTexture(r.t); this.gl.deleteFramebuffer(r.f); delete this.rt[name]; } }
+  // Where a mask applies, after invert, edge and feather. m: {id, src: canvas, v: its version, inv, edge, feather}
+  mask(m) {
+    const gl = this.gl; let e = this.mk.get(m.id); if (!e) this.mk.set(m.id, e = { t: this.tex() });
+    if (e.v !== m.v || e.c !== m.src) { gl.bindTexture(gl.TEXTURE_2D, e.t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, m.src); e.v = m.v; e.c = m.src; e.key = ''; }
+    const key = [m.inv, m.edge, m.feather].join(), name = 'mk' + m.id; if (e.key === key) return this.rt[name].t; e.key = key;
+    const W = m.src.width, H = m.src.height, L = Math.max(W, H), grow = Math.abs(m.edge) / 100 * .025 * L, sig = (m.feather / 100) ** 1.5 * .07 * L;
+    const blur = (from, s, to) => { const k = Math.min(1, 5.48 / s), bw = Math.max(8, Math.round(W * k)), bh = Math.max(8, Math.round(H * k)), f = s * k / 5.48; let cw = W, ch = H, i = 0; while (cw > bw * 2) { cw = Math.max(bw, cw >> 1); ch = Math.max(bh, ch >> 1); const q = this.target('md' + i++, cw, ch); this.draw(this.P.mask, q, { src: from.t, raw: 0, inv: 0, cut: 0 }); from = q; } const a = this.target('mb', bw, bh, true), b = this.target(to, bw, bh, true); this.draw(this.P.blur, a, { src: from.t, dir: [f / bw, 0], first: 0 }); this.draw(this.P.blur, b, { src: a.t, dir: [0, f / bh], first: 0 }); return b; };
+    let c = this.target(grow || sig ? 'mr' : name, W, H); this.draw(this.P.mask, c, { src: e.t, raw: 1, inv: m.inv ? 1 : 0, cut: 0 });
+    if (grow) { const b = blur(c, grow, 'mg'); c = this.target(sig ? 'mr' : name, W, H); this.draw(this.P.mask, c, { src: b.t, raw: 0, inv: 0, cut: m.edge > 0 ? .16 : .84 }); }
+    if (sig) c = blur(c, sig, name); return c.t;
+  }
+  clearMasks() { for (const [id, e] of this.mk) { this.gl.deleteTexture(e.t); this.drop('mk' + id); } this.mk.clear(); for (const k of Object.keys(this.rt)) if (/^(m[rgb]$|md)/.test(k)) this.drop(k); }
+  // opts: {w,h, matrix, full:[w,h] of the finished photo, lut, split, screen, prefix, masks, show: a mask to color in}
   render(a, opts) {
     const { w, h, matrix, lut, split = 0, screen = false, pre = '' } = opts, gl = this.gl;
     const nl = a.nr / 100, nc = a.cnr / 100, fullW = opts.full[0], sc = Math.max(1, w / fullW), rel = Math.min(1, w / fullW);
@@ -219,20 +248,24 @@ export class Engine {
       } else this.draw(this.P.geo, geo, { src: this.srcTex, m: matrix, size: [this.sw, this.sh], up: w > fullW * .98 ? 1 : 0 });
       out = geo;
       if (nl || nc) { out = this.target(pre + 'nr', w, h); this.draw(this.P.nr, out, { src: geo.t, px: [1 / w, 1 / h], nl, nc, stepPx: Math.max(sc, 1) * (rel < .5 ? .7 : 1) }); }
-      const k = 288 / Math.max(w, h), bw = Math.max(8, Math.round(w * k)), bh = Math.max(8, Math.round(h * k));
-      // step down gently first so the wide blur does not alias
-      let from = out, cw = w, ch = h, i = 0;
-      while (cw > bw * 3) { cw = Math.max(bw, cw >> 1); ch = Math.max(bh, ch >> 1); const s = this.target(pre + 'ds' + i++, cw, ch); this.draw(this.P.geo, s, { src: from.t, m: [1,0,0,0,1,0,0,0,1], size: [1, 1], up: 0 }); from = s; }
-      const b1 = this.target(pre + 'b1', bw, bh, true), b2 = this.target(pre + 'b2', bw, bh, true);
-      this.draw(this.P.blur, b1, { src: from.t, dir: [1 / bw, 0], first: 1 }); this.draw(this.P.blur, b2, { src: b1.t, dir: [0, 1 / bh], first: 0 });
-      if (pre) for (let j = 0; j < i; j++) { const r = this.rt[pre + 'ds' + j]; gl.deleteTexture(r.t); gl.deleteFramebuffer(r.f); delete this.rt[pre + 'ds' + j]; }
-      else { this.geoKey = key; this.geoOut = out; }
+      if (!pre) { this.geoKey = key; this.geoOut = out; this.maskKey = null; }
     } else out = this.geoOut;
-    const u = this.uniforms(a, lut), to = opts.out || (screen ? this.space : 'srgb');
+    const size = { px: [1 / w, 1 / h], local: 1, aspect: w / h, noisy: (this.noise || 0) / 255 * rel * (1 - nl * .8), sharpR: Math.max(1, sc * 1.1), texR: Math.max(1.5, Math.max(w, h) / 420), seed: 7 };
+    // Masked edits come first, one after another, so that the whole-photo edits, looks and LUTs sit evenly on top.
+    // Off screen they swap between two pictures that are needed anyway, which keeps memory low for large exports.
+    const clean = out, masks = opts.masks || [], mkey = masks.map(m => m.key).join('~'), other = () => out === this.rt[pre + 'out'] ? this.rt[pre + 'geo'] : this.target(pre + 'out', w, h);
+    if (pre || mkey !== this.maskKey) {
+      masks.forEach((m, i) => {
+        const mk = this.mask(m), b = this.soft(out, w, h, pre), to = pre ? other() : this.target(i % 2 ? 'lb' : 'la', w, h, true), u = this.uniforms(m.adj, null);
+        Object.assign(u, size, { src: out.t, orig: out.t, blur: b.t, split: 0, curve: this.flat, mk, mkM: matrix, mkMode: 1, mkAmt: m.amt / 100, dith: pre || !this.half ? 1 : 0, seed: 7 + i }); this.draw(this.P.dev, to, u); out = to;
+      });
+      this.soft(out, w, h, pre); if (!pre) { this.maskKey = mkey; this.maskOut = out; if (masks.length < 2) this.drop('lb'); if (!masks.length) this.drop('la'); }
+    } else out = this.maskOut;
+    const shown = opts.show ? this.mask(opts.show) : null, u = this.uniforms(a, lut), to = opts.out || (screen ? this.space : 'srgb');
     if (to !== this.space) { const m = between(SPACE[this.space].m, SPACE[to].m); u.cm = [0, 3, 6, 1, 4, 7, 2, 5, 8].map(i => m[i]); u.cg = to === 'adobe' ? 2 : 1; }
-    Object.assign(u, { src: out.t, blur: this.rt[pre + 'b2'].t, px: [1 / w, 1 / h], local: 1, split, aspect: w / h, noisy: (this.noise || 0) / 255 * rel * (1 - nl * .8), sharpR: Math.max(1, sc * 1.1), texR: Math.max(1.5, Math.max(w, h) / 420), seed: 7 });
+    Object.assign(u, size, { src: out.t, orig: split ? clean.t : out.t, blur: this.rt[pre + 'b2'].t, split }); if (shown) Object.assign(u, { mk: shown, mkM: matrix, mkMode: 2 });
     if (screen) { this.draw(this.P.dev, null, u, w, h); return null; }
-    const t = this.target(pre + 'out', w, h); this.draw(this.P.dev, t, u); return t;
+    const t = other(); this.draw(this.P.dev, t, u); return t;
   }
   uniforms(a, lut) {
     const T = a.temp / 100, t = a.tint / 100, g = [Math.exp(.42 * T + .08 * t), Math.exp(-.22 * t), Math.exp(-.5 * T + .08 * t)], y = .2126 * g[0] + .7152 * g[1] + .0722 * g[2];
@@ -242,7 +275,7 @@ export class Engine {
     const p = k => a[k] / 100;
     return { curve: this.curveTex, lut: this.lut(lut), lutN: lut ? lut.n : 2, lutAmt: lut ? a.lutAmt / 100 : 0, lutMin: lut?.min || [0, 0, 0], lutMax: lut?.max || [1, 1, 1], wb: g.map(v => v / y),
       exposure: a.exposure, contrast: p('contrast'), highlights: p('highlights'), shadows: p('shadows'), whites: p('whites'), blacks: p('blacks'), vibrance: p('vibrance'), saturation: p('saturation'),
-      texAmt: p('texture'), clarity: p('clarity'), dehaze: p('dehaze'), vignette: p('vignette'), grain: p('grain'), sharpen: p('sharpen'), bw: a.bw ? 1 : 0, mix8, gr, grBal: a.gradeBal / 100, cm: [1, 0, 0, 0, 1, 0, 0, 0, 1], cg: 0 };
+      texAmt: p('texture'), clarity: p('clarity'), dehaze: p('dehaze'), vignette: p('vignette'), grain: p('grain'), sharpen: p('sharpen'), bw: a.bw ? 1 : 0, mix8, gr, grBal: a.gradeBal / 100, cm: [1, 0, 0, 0, 1, 0, 0, 0, 1], cg: 0, mk: this.flat, orig: this.flat, mkM: [1, 0, 0, 0, 1, 0, 0, 0, 1], mkMode: 0, mkAmt: 1, dith: 0 };
   }
   read(t) { const gl = this.gl, d = new Uint8ClampedArray(t.w * t.h * 4); gl.bindFramebuffer(gl.FRAMEBUFFER, t.f); gl.readPixels(0, 0, t.w, t.h, gl.RGBA, gl.UNSIGNED_BYTE, d); return d; }
   // Bakes the colour part of an edit into a cube of n^3 colours

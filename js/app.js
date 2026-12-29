@@ -10,6 +10,7 @@ import { LOOKS, look } from './looks.js';
 import { work, stop as stopAI, time } from './enhance.js';
 import * as L from './luts.js';
 import * as R from './remove.js';
+import * as K from './masks.js';
 import { zipSync } from '../vendor/fflate.js';
 const $ = i => document.getElementById(i), touch = matchMedia('(pointer:coarse)').matches, clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
@@ -17,9 +18,9 @@ const el = (t, p = {}, ...k) => { const e = Object.assign(document.createElement
 
 /* ---------- settings ---------- */
 const BASE = { denoise: 0, exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, temp: 0, tint: 0, vibrance: 0, saturation: 0, texture: 0, clarity: 0, dehaze: 0, vignette: 0, grain: 0, sharpen: 0, nr: 0, cnr: 0, bw: false,
-  curve: [0, 1, 2, 3].map(() => [[0, 0], [1, 1]]), mix: Array.from({ length: 8 }, () => [0, 0, 0]), grade: [[220, 0, 0], [30, 0, 0], [45, 0, 0]], gradeBal: 0, lut: null, lutAmt: 100, crop: [0, 0, 1, 1], angle: 0, rot: 0, fx: 1, fy: 1 };
+  curve: [0, 1, 2, 3].map(() => [[0, 0], [1, 1]]), mix: Array.from({ length: 8 }, () => [0, 0, 0]), grade: [[220, 0, 0], [30, 0, 0], [45, 0, 0]], gradeBal: 0, lut: null, lutAmt: 100, crop: [0, 0, 1, 1], angle: 0, rot: 0, fx: 1, fy: 1, masks: [] };
 // Kept when a look is applied or edits are reset
-const GEO = ['crop', 'angle', 'rot', 'fx', 'fy', 'denoise'], fresh = () => structuredClone(BASE);
+const GEO = ['crop', 'angle', 'rot', 'fx', 'fy', 'denoise'], KEEP = [...GEO, 'masks'], fresh = () => structuredClone(BASE);
 const TEMP = 'linear-gradient(90deg,#3f7fd6,#8a8a8a 67%,#e8b33c)', TINT = 'linear-gradient(90deg,#4caf50,#8a8a8a,#c74fc0)', HUE = 'linear-gradient(90deg,red,#ff0,lime,cyan,blue,magenta,red)';
 const SECS = [
   ['light', 'Light', [['exposure', 'Exposure', -5, 5, .05], ['contrast', 'Contrast'], ['highlights', 'Highlights'], ['shadows', 'Shadows'], ['whites', 'Whites'], ['blacks', 'Blacks']]],
@@ -36,13 +37,15 @@ const luts = new Map(L.builtinLuts.map(l => [l.id, l])), lutOf = a => a.lut ? lu
 const MAX = { edge: Math.min(eng.maxTex, touch ? 6144 : 12000), px: touch ? 2.6e7 : 7e7 };
 const source = c => { eng.setSource(c); eng.noise = AE.noise(c); };
 const view = { z: 0, x: 0, y: 0, split: null, hold: false }; // z 0 means fit
-let geoA = null;
+let geoA = null, maskAt = null, maskNew = false, mmode = 'move', showM = false;
 
 /* ---------- storage: this browser only ---------- */
 const db = new Promise(ok => { try { const r = indexedDB.open('photo-darkroom', 1); r.onupgradeneeded = () => { r.result.createObjectStore('photos', { keyPath: 'id' }); r.result.createObjectStore('looks', { keyPath: 'id' }); }; r.onsuccess = () => ok(r.result); r.onerror = r.onblocked = () => ok(null); } catch { ok(null); } });
 const tx = async (st, mode, f) => { const d = await db; if (!d) return null; return new Promise(ok => { try { const t = d.transaction(st, mode), q = f(t.objectStore(st)); t.oncomplete = () => ok(q?.result ?? true); t.onerror = t.onabort = () => ok(null); } catch { ok(null); } }); };
 const saveT = new Map();
-function keep(p) { if (p.sample) return; clearTimeout(saveT.get(p)); saveT.set(p, setTimeout(async () => { const patches = []; for (const q of p.patches.slice(0, p.np)) patches.push({ x: q.x, y: q.y, blob: q.blob ||= await new Promise(r => q.canvas.toBlob(r, 'image/png')) }); if (photos.includes(p)) tx('photos', 'readwrite', s => s.put({ id: p.id, name: p.name, blob: p.blob, dnBlob: p.dnBlob, adj: p.adj, patches, order: p.order, thumb: p.thumb })); }, 700)); }
+// The areas its masks use, as files
+async function mapBlobs(p, all) { const use = new Set((p.adj.masks || []).flatMap(m => m.ops.map(o => o.k))), out = []; for (const [k, m] of p.maps) if (all || use.has(k)) out.push({ k, blob: m.blob ||= await new Promise(r => m.c.toBlob(r, 'image/png')) }); return out; }
+function keep(p) { if (p.sample) return; clearTimeout(saveT.get(p)); saveT.set(p, setTimeout(async () => { const patches = []; for (const q of p.patches.slice(0, p.np)) patches.push({ x: q.x, y: q.y, blob: q.blob ||= await new Promise(r => q.canvas.toBlob(r, 'image/png')) }); const maps = await mapBlobs(p); if (photos.includes(p)) tx('photos', 'readwrite', s => s.put({ id: p.id, name: p.name, blob: p.blob, dnBlob: p.dnBlob, adj: p.adj, patches, maps, order: p.order, thumb: p.thumb })); }, 700)); }
 
 /* ---------- messages ---------- */
 let toastT; const toast = (m, ms = 6000) => { $('toast').hidden = false; $('toast').firstElementChild.textContent = m; clearTimeout(toastT); toastT = setTimeout(() => $('toast').hidden = true, ms); };
@@ -73,12 +76,12 @@ function paint() {
   if (!cur?.base) return; const b = layout(), g = geoA, v = $('view'), cap = Math.min(eng.maxTex, touch ? 3000 : 5000), k = Math.min(1, cap / Math.max(b.w * b.dpr, b.h * b.dpr), Math.max(1, g.w / (b.w * b.dpr))), w = Math.max(1, Math.round(b.w * b.dpr * k)), h = Math.max(1, Math.round(b.h * b.dpr * k));
   if (v.width !== w || v.height !== h) { v.width = w; v.height = h; } Object.assign(v.style, { width: b.w + 'px', height: b.h + 'px', transform: `translate(${b.x}px,${b.y}px)` });
   const sp = view.hold ? 1 : view.split ?? 0; eng.setCurve(curveBytes(cur.adj.curve));
-  eng.render(cur.adj, { w, h, matrix: g.m, full: [g.w, g.h], lut: lutOf(cur.adj), split: sp, screen: true });
+  eng.render(cur.adj, { w, h, matrix: g.m, full: [g.w, g.h], lut: lutOf(cur.adj), split: sp, screen: true, masks: masksOf(cur.adj), show: showM && tool === 'masks' && !view.hold && mask() ? matte(mask()) : null });
   const s = $('split'); s.hidden = view.split == null; if (!s.hidden) Object.assign(s.style, { left: b.x + b.w * view.split + 'px', top: Math.max(0, b.y) + 'px', height: Math.min(b.sh, b.h) + 'px' });
   $('tagB').hidden = !(view.hold || view.split != null); $('tagA').hidden = view.split == null; overlay();
   $('zfit').setAttribute('aria-pressed', !view.z); $('z100').setAttribute('aria-pressed', view.z === 1); clearTimeout(histT); histT = setTimeout(histogram, 60);
 }
-function small(a, edge, full) { const g = geom(a, full), k = Math.min(1, edge / Math.max(g.w, g.h)), w = Math.max(1, Math.round(g.w * k)), h = Math.max(1, Math.round(g.h * k)); eng.setCurve(curveBytes(a.curve)); const t = eng.render(a, { w, h, matrix: g.m, full: [g.w, g.h], lut: lutOf(a), pre: 't' }); return { w, h, d: eng.read(t) }; }
+function small(a, edge, full) { const g = geom(a, full), k = Math.min(1, edge / Math.max(g.w, g.h)), w = Math.max(1, Math.round(g.w * k)), h = Math.max(1, Math.round(g.h * k)); eng.setCurve(curveBytes(a.curve)); const t = eng.render(a, { w, h, matrix: g.m, full: [g.w, g.h], lut: lutOf(a), pre: 't', masks: masksOf(a) }); return { w, h, d: eng.read(t) }; }
 function histogram() {
   if (!cur?.base || !$('hist').offsetWidth) return; const { d } = small(cur.adj, 256), H = [0, 1, 2].map(() => new Uint32Array(128)); for (let i = 0; i < d.length; i += 4) for (let c = 0; c < 3; c++) H[c][d[i + c] >> 1]++;
   const c = $('histo'), x = c.getContext('2d'); let m = 1; for (const h of H) for (let i = 2; i < 126; i++) m = Math.max(m, h[i]); x.clearRect(0, 0, 512, 128); x.globalCompositeOperation = 'lighter';
@@ -101,15 +104,15 @@ function bake(p) { const x = p.base.getContext('2d'); x.clearRect(0, 0, p.base.w
 function thumb(p) { if (p !== cur || !p.base) return; const s = small(p.adj, 160), c = mk(s.w, s.h); c.getContext('2d').putImageData(new ImageData(s.d, s.w, s.h), 0, 0); p.thumb = c.toDataURL('image/jpeg', .8); strip(); keep(p); }
 
 /* ---------- photos ---------- */
-function add(blob, name, more = {}) { const p = { id: more.id || Date.now() + '-' + nextId++, order: more.order ?? Date.now() + nextId, name, blob, adj: Object.assign(fresh(), more.adj), patches: [], np: 0, stored: more.patches || [], dnBlob: more.dnBlob || null, dn: null, hist: [], hi: -1, thumb: more.thumb || '', ...(more.sample ? { sample: more.sample } : {}) }; photos.push(p); return p; }
+function add(blob, name, more = {}) { const p = { id: more.id || Date.now() + '-' + nextId++, order: more.order ?? Date.now() + nextId, name, blob, adj: Object.assign(fresh(), more.adj), patches: [], np: 0, stored: more.patches || [], dnBlob: more.dnBlob || null, maps: new Map((more.maps || []).map(m => [m.k, m])), dn: null, hist: [], hi: -1, thumb: more.thumb || '', ...(more.sample ? { sample: more.sample } : {}) }; photos.push(p); return p; }
 async function load(p) {
-  p.orig = await F.open(p.blob, p.name, MAX, m => toast(m)); for (const q of p.stored) { const b = await createImageBitmap(q.blob), c = mk(b.width, b.height); c.getContext('2d').drawImage(b, 0, 0); p.patches.push({ x: q.x, y: q.y, canvas: c, blob: q.blob }); } p.np = p.patches.length; p.stored = []; if (p.dnBlob) p.dn = await createImageBitmap(p.dnBlob);
+  p.orig = await F.open(p.blob, p.name, MAX, m => toast(m)); for (const q of p.stored) { const b = await createImageBitmap(q.blob), c = mk(b.width, b.height); c.getContext('2d').drawImage(b, 0, 0); p.patches.push({ x: q.x, y: q.y, canvas: c, blob: q.blob }); } p.np = p.patches.length; p.stored = []; for (const m of p.maps.values()) if (!m.c) { const b = await createImageBitmap(m.blob); m.c = mk(b.width, b.height); m.c.getContext('2d').drawImage(b, 0, 0); b.close(); } if (p.dnBlob) p.dn = await createImageBitmap(p.dnBlob);
   if (p.orig.reduced) toast(`This photo is ${p.orig.reduced.join(' by ')} pixels, more than this device can edit at once. It was opened at ${p.orig.width} by ${p.orig.height}.`, 9000);
 }
 let turn = 0;
 async function show(p) {
-  const my = ++turn; if (cur && cur !== p) { cur.orig = null; cur.base = null; cur.dn = null; cur.stored = cur.patches.slice(0, cur.np); for (const q of cur.stored) q.blob ||= await new Promise(r => q.canvas.toBlob(r)); cur.patches = []; }
-  if (my !== turn) return; cur = p; strip(); $('fname').textContent = p.name; $('credit').replaceChildren(); clearSel(); view.z = 0; people = []; busy('Opening ' + p.name);
+  const my = ++turn; if (cur && cur !== p) { cur.orig = null; cur.base = null; cur.dn = null; cur.stored = cur.patches.slice(0, cur.np); const was = cur; for (const q of was.stored) q.blob ||= await new Promise(r => q.canvas.toBlob(r)); was.patches = []; await mapBlobs(was, true); if (my === turn) for (const m of was.maps.values()) m.c = null; }
+  if (my !== turn) return; cur = p; strip(); $('fname').textContent = p.name; $('credit').replaceChildren(); clearSel(); view.z = 0; people = []; K.forget(); eng.clearMasks(); maskAt = null; maskNew = false; mmode = 'move'; showM = false; busy('Opening ' + p.name);
   try { p.patches = []; await load(p); } catch (e) { if (my !== turn) return; busy(); drop(p); toast(p.name + ': ' + e.message, 9000); return; }
   if (my !== turn) { p.stored = p.patches; p.patches = []; p.orig = p.base = null; return; }
   p.base = sheet(p.orig.width, p.orig.height, p.orig.wide); bake(p); source(p.base); if (!p.hist.length) { p.hist = [snap(p)]; p.hi = 0; } else { p.hist[p.hi] = snap(p); }
@@ -132,7 +135,7 @@ function slider(host, label, min, max, st, get, set, o = {}) {
   const live = v => { set(v); upd(); (o.live || draw)(); }, done = o.done || commit; r.oninput = () => live(+r.value); r.onchange = () => done(); n.oninput = () => { if (n.value !== '' && isFinite(+n.value)) live(clamp(o.to ? o.to(+n.value) : +n.value, min, max)); }; n.onchange = () => { done(); n.blur(); upd(); };
   l.ondblclick = r.ondblclick = () => { live(o.def ?? 0); done(); }; host.append(d); sliders.push(upd); return { d, upd };
 }
-const sync = () => { if (!cur) return; sliders.forEach(f => f()); strengthUI(); used(); $('bw').setAttribute('aria-pressed', cur.adj.bw); drawCurve(); marks(); ratios(); };
+const sync = () => { if (!cur) return; sliders.forEach(f => f()); strengthUI(); used(); maskUi(); $('bw').setAttribute('aria-pressed', cur.adj.bw); drawCurve(); marks(); ratios(); };
 const A = () => cur?.adj || BASE;
 // A dot on each phone tab whose sliders are in use
 const used = () => { for (const c of $('chips').children) { const k = c.dataset.k, a = cur.adj, r = SECS.find(q => q[0] === k)[2], on = k === 'curve' ? JSON.stringify(a.curve) !== JSON.stringify(BASE.curve) : k === 'mixer' ? a.mix.flat().some(Boolean) : k === 'grading' ? a.grade.some(g => g[1] || g[2]) : r.some(([q]) => a[q]); c.classList.toggle('used', on); } };
@@ -177,7 +180,7 @@ $('bw').onclick = () => { if (cur) { cur.adj.bw = !cur.adj.bw; sync(); draw(); c
 $('reset').onclick = () => { if (!cur) return; const g = {}; for (const k of GEO) g[k] = cur.adj[k]; cur.adj = Object.assign(fresh(), structuredClone(g)); sync(); draw(); commit(); lookPics(); };
 $('copy').onclick = () => { if (!cur) return; clip = structuredClone(cur.adj); hbtn(); toast('Edits copied. Open another photo and choose Paste.'); };
 $('paste').onclick = () => { if (cur && clip) apply(clip); };
-function apply(a) { const g = {}; for (const k of GEO) g[k] = cur.adj[k]; cur.adj = Object.assign(fresh(), structuredClone(a), g); sync(); draw(); commit(); marks(); }
+function apply(a) { const g = {}; for (const k of KEEP) g[k] = cur.adj[k]; cur.adj = Object.assign(fresh(), structuredClone(a), g); sync(); draw(); commit(); marks(); }
 let autoBusy = false; const AUTO = ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'temp', 'tint', 'vibrance', 'saturation', 'clarity', 'dehaze', 'grade', 'gradeBal', 'mix', 'sharpen', 'nr', 'cnr'];
 $('auto').onclick = async () => {
   if (!cur?.base || autoBusy || !$('busy').hidden) return; const p = cur, b = $('auto'); autoBusy = true; b.disabled = true; b.textContent = 'Enhancing';
@@ -196,15 +199,15 @@ function part(key, v, k) {
 }
 const setK = v => { const a = cur?.adj, u = a?.auto; if (!u) return; for (const k in u.to) if (JSON.stringify(a[k]) === JSON.stringify(part(k, u.to[k], u.k))) a[k] = part(k, u.to[k], v); u.k = v; sync(); }, strong = ['autoBox', 'lookBox'].map(h => slider($(h), 'Strength', 0, 150, 1, () => A().auto?.k ?? 100, setK, { def: 100 }));
 function strengthUI() { const u = cur.adj.auto; $('autoBox').hidden = $('lookBox').hidden = !u; if (u) for (const s of strong) s.d.firstChild.textContent = (u.by || 'Auto') + ' strength'; }
-function useLook(a, by = 'Look') { apply(a); const to = {}; for (const k in a) if (k in BASE && !GEO.includes(k) && k !== 'lut' && k !== 'lutAmt') to[k] = structuredClone(a[k]); cur.adj.auto = { k: 100, to, by }; strengthUI(); commit(); }
+function useLook(a, by = 'Look') { apply(a); const to = {}; for (const k in a) if (k in BASE && !KEEP.includes(k) && k !== 'lut' && k !== 'lutAmt') to[k] = structuredClone(a[k]); cur.adj.auto = { k: 100, to, by }; strengthUI(); commit(); }
 $('undo').onclick = () => step(-1); $('redo').onclick = () => step(1);
 $('cmp').onclick = () => { view.split = view.split == null ? .5 : null; $('cmp').setAttribute('aria-pressed', view.split != null); draw(); };
 { const s = $('split'); s.onpointerdown = e => { e.stopPropagation(); s.setPointerCapture(e.pointerId); }; s.onpointermove = e => { if (s.hasPointerCapture(e.pointerId)) { view.split = clamp((e.clientX - $('stage').getBoundingClientRect().left - box.x) / box.w, .001, .999); draw(); } }; }
 
 /* ---------- tools ---------- */
-const ICON = { ai: 'M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M12 7.500l1.300 3.200 3.200 1.300-3.200 1.300L12 16.500l-1.300-3.200L7.500 12l3.200-1.300Z', edit: 'M4 7h9M17 7h3M15 5v4M4 12h3M11 12h9M9 10v4M4 17h11M19 17h1M17 15v4', crop: 'M7 2v15h15M2 7h15v15', remove: 'M9 11a3.500 3.500 0 1 0 0-7 3.500 3.500 0 0 0 0 7ZM3 20c0-4 2.500-6 6-6s6 2 6 6M16 8l5 5M21 8l-5 5', looks: 'M9 15A6 6 0 1 0 9 3a6 6 0 0 0 0 12ZM15 21a6 6 0 1 0 0-12 6 6 0 0 0 0 12Z', export: 'M12 3v12M7 10l5 5 5-5M4 20h16' };
-for (const [k, n] of [['edit', 'Edit'], ['crop', 'Crop'], ['remove', 'Remove'], ['ai', 'AI tools'], ['looks', 'Looks'], ['export', 'Export']]) { const b = el('button', { onclick: () => setTool(k) }); b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[k]}"/></svg>${n}`; b.dataset.k = k; $('rail').append(b); }
-function setTool(t) { if (spot) setSpot(false); tool = t; document.body.dataset.tool = t; [...$('rail').children].forEach(b => b.setAttribute('aria-current', b.dataset.k === t)); $('panel').scrollTop = 0; if (t === 'crop') { view.z = 0; view.split = null; $('cmp').setAttribute('aria-pressed', false); } if (cur?.base) { sync(); draw(); if (t === 'looks') lookPics(); if (t === 'export') estimate(); if (t === 'remove') hint(); if (t === 'ai') aiUi(); } }
+const ICON = { ai: 'M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M12 7.500l1.300 3.200 3.200 1.300-3.200 1.300L12 16.500l-1.300-3.200L7.500 12l3.200-1.300Z', edit: 'M4 7h9M17 7h3M15 5v4M4 12h3M11 12h9M9 10v4M4 17h11M19 17h1M17 15v4', crop: 'M7 2v15h15M2 7h15v15', masks: 'M3 5h18v14H3ZM12 15.500a3.500 3.500 0 1 0 0-7 3.500 3.500 0 0 0 0 7ZM3 9l3-4M3 14l5-7M3 19l5-6M8 19l2-2', remove: 'M9 11a3.500 3.500 0 1 0 0-7 3.500 3.500 0 0 0 0 7ZM3 20c0-4 2.500-6 6-6s6 2 6 6M16 8l5 5M21 8l-5 5', looks: 'M9 15A6 6 0 1 0 9 3a6 6 0 0 0 0 12ZM15 21a6 6 0 1 0 0-12 6 6 0 0 0 0 12Z', export: 'M12 3v12M7 10l5 5 5-5M4 20h16' };
+for (const [k, n] of [['edit', 'Edit'], ['crop', 'Crop'], ['masks', 'Masks'], ['remove', 'Remove'], ['ai', 'AI tools'], ['looks', 'Looks'], ['export', 'Export']]) { const b = el('button', { onclick: () => setTool(k) }); b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[k]}"/></svg>${n}`; b.dataset.k = k; $('rail').append(b); }
+function setTool(t) { if (spot) setSpot(false); tool = t; document.body.dataset.tool = t; [...$('rail').children].forEach(b => b.setAttribute('aria-current', b.dataset.k === t)); $('panel').scrollTop = 0; if (t === 'crop') { view.z = 0; view.split = null; $('cmp').setAttribute('aria-pressed', false); } if (cur?.base) { sync(); draw(); if (t === 'looks') lookPics(); if (t === 'export') estimate(); if (t === 'remove') hint(); if (t === 'ai') aiUi(); } st.style.cursor = ''; }
 
 /* ---------- crop ---------- */
 let ratio = 'Free'; const RAT = { Free: 0, Original: -1, '1:1': 1, '4:5': .8, '3:2': 1.5, '4:3': 4 / 3, '16:9': 16 / 9, '9:16': 9 / 16 };
@@ -242,6 +245,52 @@ $('rmGo').onclick = async () => {
   try { for (let i = 0; i < rs.length; i++) { const q = await R.erase(p.base, wk, rs[i], v => v <= 1 ? busy('Downloading the removal model, first time only', v) : busy(rs.length > 1 ? `Filling in area ${i + 1} of ${rs.length}` : 'Filling in the background', v >= 3 ? (i + v - 3) / rs.length : null)); if (p !== cur) return; p.patches.push(q); p.np++; p.base.getContext('2d').drawImage(q.canvas, q.x, q.y); R.finish(wk, rs[i]); } if (wide) toast('That was a large part of the photo. What stood behind it is a guess, so it can look plain or soft. Removing fewer people, or cropping, gives a cleaner result.', 9000); source(p.base); people = people.filter(x => !x.on); sel = null; $('rmGo').disabled = true; commit(); lookPics(); }
   catch (e) { p.patches.length = p.np = t0; bake(p); source(p.base); toast('Removal did not work: ' + e.message, 9000); } finally { busy(); hint(); draw(); }
 };
+
+/* ---------- masks: edits to a part of the photo ---------- */
+const MAXM = touch ? 1536 : 2048, mask = () => cur?.adj.masks.find(m => m.id === maskAt); // maskAt, maskNew, mmode and showM are set up near the top
+const still = a => !Object.keys(K.EMPTY).some(k => k === 'grade' ? a.grade.some(g => g[1] || g[2]) : k !== 'gradeBal' && a[k]);
+function matte(m) { const e = K.raster(m, cur.maps, cur.base, MAXM); return { id: m.id, src: e.c, v: e.v, inv: m.inv, edge: m.edge, feather: m.feather, amt: m.amt, adj: { ...BASE, ...m.a }, key: [m.id, e.v, m.inv, m.edge, m.feather, m.amt, JSON.stringify(m.a)].join() }; }
+function masksOf(a) { return (a.masks || []).filter(m => m.on && m.amt && !still(m.a)).map(matte); }
+const MK = { sky: ['Sky', 'Finding the sky', 'No sky was found in this photo. Brush over the part you want instead.'], subject: ['Subject', 'Finding the subject', 'No clear subject was found. Brush over the part you want instead.'], background: ['Background', 'Finding the background', 'No clear subject was found to tell the background from. Brush over the part you want instead.'], brush: ['Brush'] };
+const mprog = what => v => busy(v <= 1 ? 'Downloading the mask finder, first time only' : what, v <= 1 ? v : null);
+async function newMask(kind) {
+  if (!cur?.base || !$('busy').hidden) return; const p = cur, [name, what, none] = MK[kind], ops = [];
+  if (kind !== 'brush') { busy(what); await new Promise(r => setTimeout(r, 30)); try { const r = await K.find(p.base, kind === 'sky' ? 'sky' : 'subject', MAXM, mprog(what)); if (p !== cur) return; if (r.area < .002) return toast(none, 9000); const k = K.rid(); p.maps.set(k, { c: kind === 'background' ? K.flip(r.canvas) : r.canvas }); ops.push({ i: k, k, e: false }); } catch (e) { return toast('The mask finder could not start: ' + e.message + '. You can still use the brush.', 9000); } finally { busy(); } }
+  let n = name, i = 2; while (p.adj.masks.some(m => m.name === n)) n = name + ' ' + i++; const m = { id: K.rid(), name: n, ops, on: true, inv: false, feather: kind === 'brush' ? 25 : 0, edge: 0, amt: 100, a: structuredClone(K.EMPTY) }; p.adj.masks.push(m); maskAt = m.id; maskNew = false; mmode = kind === 'brush' ? 'brush' : 'move'; showM = true; mtab(kind === 'brush' ? 'area' : 'light'); sync(); draw(); commit(); if (kind === 'brush') toast('Brush over the part you want to change, then choose Light or Color.');
+}
+for (const b of $('mkNew').children) b.onclick = () => newMask(b.dataset.m);
+function mtab(k) { for (const c of $('mkTabs').children) c.setAttribute('aria-selected', c.dataset.k === k); for (const c of $('mkSecs').children) c.hidden = c.dataset.k !== k; }
+function maskUi() {
+  const ms = cur?.adj.masks || []; if (!mask()) maskAt = ms.length ? ms[ms.length - 1].id : null; const m = mask(), pick = !ms.length || maskNew; if (!m) mmode = 'move';
+  $('mkList').hidden = !ms.length; $('mkList').replaceChildren(...ms.map(q => { const b = el('button', { textContent: q.name, onclick: () => { maskAt = q.id; maskNew = false; showM = true; mmode = 'move'; sync(); draw(); } }); b.setAttribute('aria-pressed', q === m && !pick); b.classList.toggle('off', !q.on); return b; }), el('button', { textContent: '+ New mask', onclick: () => { maskNew = !maskNew; maskUi(); } }));
+  $('mkPick').hidden = !pick; $('mkBox').hidden = pick || !m; if (!m) return; $('mkShow').setAttribute('aria-pressed', showM); $('mkInv').setAttribute('aria-pressed', m.inv); $('mkOn').textContent = m.on ? 'Turn off' : 'Turn on'; for (const b of $('mkMode').children) b.setAttribute('aria-checked', b.dataset.m === mmode); $('mkBrush').hidden = mmode !== 'brush' && mmode !== 'erase'; $('mkHint').textContent = { move: 'Red shows the area this mask changes. Pick Tap or Brush to add to it, or Unbrush to take away.', tap: 'Tap a person or thing in the photo to add it.', brush: 'Draw on the photo to add. Use two fingers to zoom.', erase: 'Draw on the photo to take away. Use two fingers to zoom.' }[mmode];
+  for (const c of $('mkTabs').children) { const r = MSEC.find(q => q[0] === c.dataset.k); c.classList.toggle('used', r[0] === 'grading' ? m.a.grade.some(g => g[1] || g[2]) : r[2].some(([k]) => m.a[k])); }
+}
+const setShow = v => { if (showM !== v) { showM = v; $('mkShow').setAttribute('aria-pressed', v); } };
+$('mkShow').onclick = () => { setShow(!showM); draw(); }; $('mkInv').onclick = () => { const m = mask(); if (!m) return; m.inv = !m.inv; setShow(true); sync(); draw(); commit(); }; $('mkOn').onclick = () => { const m = mask(); if (!m) return; m.on = !m.on; sync(); draw(); commit(); };
+$('mkDel').onclick = () => { const m = mask(); if (!m) return; cur.adj.masks = cur.adj.masks.filter(q => q !== m); maskAt = null; mmode = 'move'; sync(); draw(); commit(); toast(m.name + ' mask deleted. Undo brings it back.'); };
+for (const b of $('mkMode').children) b.onclick = () => { mmode = b.dataset.m; if (mmode !== 'move') setShow(true); maskUi(); overlay(); draw(); };
+const MSEC = [['area', 'Area', []], ['light', 'Light', SECS[0][2]], ['color', 'Color', [['temp', 'Temperature', -100, 100, 1, 'linear-gradient(90deg,#3f7fd6,#8a8a8a,#e8b33c)'], ['tint', 'Tint', -100, 100, 1, TINT], ['vibrance', 'Vibrance'], ['saturation', 'Saturation']]], ['grading', 'Grading', []], ['effects', 'Effects', [['texture', 'Texture'], ['clarity', 'Clarity'], ['dehaze', 'Dehaze'], ['sharpen', 'Sharpening', 0, 100]]]];
+let mg = 0; for (const [k, name, rows] of MSEC) {
+  const s = $('mkSecs').querySelector(`[data-k=${k}]`) || el('div'); s.dataset.k = k; $('mkSecs').append(s); const c = el('button', { textContent: name, onclick: () => { mtab(k); if (k === 'area') { setShow(true); draw(); } } }); c.setAttribute('role', 'tab'); c.dataset.k = k; $('mkTabs').append(c);
+  const live = () => { setShow(false); draw(); }, area = () => { setShow(true); draw(); }; // the color shows the area, and gets out of the way for the edit
+  if (k === 'area') { slider($('mkBrush'), 'Brush size', 8, 160, 1, () => brush, v => { brush = v; bs.upd(); }, { def: 40, done: () => {}, live: overlayQ }); slider(s, 'Feather', 0, 100, 1, () => mask()?.feather ?? 0, v => mask() && (mask().feather = v), { live: area }); slider(s, 'Edge', -100, 100, 1, () => mask()?.edge ?? 0, v => mask() && (mask().edge = v), { live: area }); slider(s, 'Mask strength', 0, 100, 1, () => mask()?.amt ?? 100, v => mask() && (mask().amt = v), { def: 100, live }); s.append(el('p', { className: 'note', textContent: 'Feather softens the border. Edge grows or shrinks the area. Mask strength fades everything this mask does.' })); }
+  for (const [key, lab, a = -100, b = 100, step = 1, tr] of rows) slider(s, lab, a, b, step, () => mask()?.a[key] ?? 0, v => mask() && (mask().a[key] = v), { track: tr, live });
+  if (k === 'grading') { const N = ['Shadows', 'Midtones', 'Highlights'], t = el('p', { className: 'note', textContent: N[0] }), at = i => () => mask()?.a.grade[mg][i] ?? K.EMPTY.grade[mg][i], put = i => v => { const m = mask(); if (!m) return; m.a.grade[mg][i] = v; if (!i && !m.a.grade[mg][1]) { m.a.grade[mg][1] = 25; sync(); } }; s.append(dots(['#333', '#808080', '#f0f0f0'], N, () => mg, i => { mg = i; t.textContent = N[i]; }), t); slider(s, 'Hue', 0, 360, 1, at(0), put(0), { track: HUE, live }); slider(s, 'Strength', 0, 100, 1, at(1), put(1), { live }); slider(s, 'Brightness', -100, 100, 1, at(2), put(2), { live }); slider(s, 'Balance', -100, 100, 1, () => mask()?.a.gradeBal ?? 0, v => mask() && (mask().a.gradeBal = v), { live }); }
+}
+mtab('light');
+const painting = () => tool === 'masks' && mask() && (mmode === 'brush' || mmode === 'erase'), r4 = v => Math.round(v * 1e4) / 1e4;
+async function maskTap(x, y) {
+  const p = cur, m = mask(); if (!m) return; busy('Outlining'); await new Promise(r => setTimeout(r, 30));
+  try { const q = await R.pick(p.base, x * p.base.width, y * p.base.height); if (p !== cur) return; if (q.area > .75 || q.area < 1e-5) return toast('That is hard to outline. Use the brush for this one.'); const k = K.rid(); p.maps.set(k, { c: K.fromPick(p.base, q, MAXM) }); m.ops.push({ i: k, k, e: m.inv }); setShow(true); sync(); draw(); commit(); }
+  catch (e) { toast('The outline tool could not start: ' + e.message + '. Use the brush instead.', 9000); } finally { busy(); }
+}
+// Masks for an enlarged copy, which holds only the cropped part
+function moveMasks(adj, g, o) {
+  const maps = [], k = Math.min(1, MAXM / Math.max(o.w, o.h)), w = Math.max(1, Math.round(o.w * k)), h = Math.max(1, Math.round(o.h * k)); adj.masks = adj.masks.map(m => {
+    const e = matte(m).src, c = mk(w, h), x = c.getContext('2d'), [a, b, d] = [g.inv(0, 0), g.inv(1, 0), g.inv(0, 1)].map(q => [q[0] * w, q[1] * h]); x.setTransform((b[0] - a[0]) / e.width, (b[1] - a[1]) / e.width, (d[0] - a[0]) / e.height, (d[1] - a[1]) / e.height, a[0], a[1]); x.imageSmoothingQuality = 'high'; x.drawImage(e, 0, 0); const key = K.rid(); maps.push({ k: key, c }); return { ...m, id: K.rid(), ops: [{ i: key, k: key, e: false }] };
+  }); return maps;
+}
 
 /* ---------- AI tools: scanner, Denoise, Super Resolution, match a photo ---------- */
 const plain = () => { const n = fresh(); for (const k of GEO) n[k] = cur.adj[k]; return n; }, awake = async () => { try { return await navigator.wakeLock?.request('screen'); } catch { return null; } };
@@ -284,7 +333,7 @@ $('srGo').onclick = async () => {
   try {
     const a = plain(), g = geom(a), w = Math.round(g.w), h = Math.round(g.h); eng.setCurve(curveBytes(a.curve)); const t = eng.render(a, { w, h, matrix: g.m, full: [g.w, g.h], lut: null, pre: 'x', out: eng.space }), wide = p.base.wide, c = sheet(w, h, wide); c.getContext('2d').putImageData(new ImageData(eng.read(t), w, h, { colorSpace: wide ? 'display-p3' : 'srgb' }), 0, 0); freeX();
     const bmp = await createImageBitmap(c); c.width = 0; const r = await work({ kind: 'sr', bmp, W2: o.w, H2: o.h, quality: .96, wide }, [bmp], aiNote('Enlarging')); if (r.stopped || p !== cur) return; let blob = r.blob; try { const e = await F.exifOf(p.blob, wide ? 'p3' : 'srgb'); if (e) blob = new Blob([F.withExif(new Uint8Array(await blob.arrayBuffer()), e)], { type: 'image/jpeg' }); } catch {}
-    const adj = structuredClone(p.adj); for (const k of GEO) adj[k] = structuredClone(BASE[k]); const q = add(blob, p.name.replace(/\.[^.]+$/, '') + `-${srBy}x.jpg`, { adj, ...(p.sample ? { sample: p.sample } : {}) }); busy(); await show(q); toast(`Enlarged to ${o.w} \u00d7 ${o.h}. The original is still open beside it.`);
+    const adj = structuredClone(p.adj); for (const k of GEO) adj[k] = structuredClone(BASE[k]); const maps = moveMasks(adj, g, o); const q = add(blob, p.name.replace(/\.[^.]+$/, '') + `-${srBy}x.jpg`, { adj, maps, ...(p.sample ? { sample: p.sample } : {}) }); busy(); await show(q); toast(`Enlarged to ${o.w} \u00d7 ${o.h}. The original is still open beside it.`);
   } catch (e) { toast('Super Resolution did not work: ' + e.message, 9000); } finally { lock?.release?.(); busy(); aiUi(); }
 };
 $('matchGo').onclick = () => $('matchFile').click(); $('matchFile').onchange = async e => {
@@ -303,9 +352,11 @@ function overlay() {
     const P = (u, v) => { const q = geoA.inv(u, v); return [box.x + q[0] * box.w, box.y + q[1] * box.h]; }; x.save(); x.beginPath(); x.rect(box.x, box.y, box.w, box.h); x.clip();
     if (sel) { const t = overlay.t ||= mk(1, 1); if (t.width !== sel.width || t.height !== sel.height) { t.width = sel.width; t.height = sel.height; } const g = t.getContext('2d'); g.globalCompositeOperation = 'copy'; g.drawImage(sel, 0, 0); g.globalCompositeOperation = 'source-in'; g.fillStyle = '#ff3b4e'; g.fillRect(0, 0, t.width, t.height); const o = P(0, 0), i = P(1, 0), j = P(0, 1); x.save(); x.transform((i[0] - o[0]) / t.width, (i[1] - o[1]) / t.width, (j[0] - o[0]) / t.height, (j[1] - o[1]) / t.height, o[0], o[1]); x.globalAlpha = .55; x.drawImage(t, 0, 0); x.restore(); }
     for (const p of people) { const c = [[p.x, p.y], [p.x + p.w, p.y], [p.x + p.w, p.y + p.h], [p.x, p.y + p.h]].map(q => P(q[0] / cur.base.width, q[1] / cur.base.height)); x.beginPath(); c.forEach(q => x.lineTo(...q)); x.closePath(); x.strokeStyle = '#000a'; x.lineWidth = 4; x.stroke(); x.strokeStyle = p.on ? '#ff5c6c' : '#fff'; x.lineWidth = 2; x.stroke(); } x.restore();
-    if (rmode !== 'tap' && overlay.p) { x.strokeStyle = '#fff'; x.lineWidth = 1.5; x.beginPath(); x.arc(overlay.p[0], overlay.p[1], brush / 2, 0, 7); x.stroke(); }
+    if (rmode !== 'tap' && overlay.p) ring(x);
   }
+  if (painting() && overlay.p) ring(x);
 }
+function ring(x) { x.strokeStyle = '#fff'; x.lineWidth = 1.5; x.beginPath(); x.arc(overlay.p[0], overlay.p[1], brush / 2, 0, 7); x.stroke(); }
 
 /* ---------- pointer: pan, zoom, crop, brush ---------- */
 const st = $('stage'), pts = new Map(); let g0 = null, act = null, holdT;
@@ -314,25 +365,28 @@ function zoomAt(z, [x, y]) { const b = box, o = b.z, u = (x - b.x) / b.w, v = (y
 $('zfit').onclick = () => { view.z = 0; draw(); }; $('z100').onclick = () => { if (!box) return; const b = box; zoomAt(1 / b.dpr, [b.sw / 2, b.sh / 2]); view.z = 1; draw(); };
 $('zoom').onpointerdown = $('toast').onpointerdown = $('credit').onpointerdown = e => e.stopPropagation();
 function dab(a, b) { const c = selC(), x = c.getContext('2d'), w = c.width, h = c.height, px = brush / box.w * geoA.w / cur.base.width * w; x.globalCompositeOperation = rmode === 'erase' ? 'destination-out' : 'source-over'; x.lineCap = 'round'; x.lineWidth = Math.max(1, px); x.strokeStyle = '#000'; x.beginPath(); x.moveTo(a[0] * w, a[1] * h); x.lineTo(b[0] * w + .01, b[1] * h); x.stroke(); x.globalCompositeOperation = 'source-over'; }
+function stroke1(a) { const m = mask(); a.op = { i: K.rid(), e: (mmode === 'erase') !== m.inv, r: +(brush / box.w * geoA.w / cur.base.width).toFixed(5), p: a.s.map(r4) }; m.ops.push(a.op); setShow(true); draw(); }
 st.onpointerdown = e => {
   if (!cur?.base || !$('busy').hidden || (e.button && e.button !== 1)) return; st.setPointerCapture(e.pointerId); const p = loc(e); pts.set(e.pointerId, p); clearTimeout(holdT);
-  if (pts.size === 2 && tool !== 'crop') { const [a, b] = [...pts.values()]; g0 = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), z: box.z, m: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] }; if (act?.t === 'brush' && !act.late) { sel = act.was; $('rmGo').disabled = !sel; } act = null; overlay.p = null; overlay(); view.hold = false; return; } if (pts.size > 1) return;
+  if (pts.size === 2 && tool !== 'crop') { const [a, b] = [...pts.values()]; g0 = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), z: box.z, m: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] }; if (act?.t === 'mbrush' && act.op) { const m = mask(); if (m) m.ops = m.ops.filter(q => q !== act.op); draw(); } if (act?.t === 'brush' && !act.late) { sel = act.was; $('rmGo').disabled = !sel; } act = null; overlay.p = null; overlay(); view.hold = false; return; } if (pts.size > 1) return;
   if (tool === 'crop') { const [cx, cy, cw, ch] = cur.adj.crop, X = box.x + cx * box.w, Y = box.y + cy * box.h, W = cw * box.w, H = ch * box.h, t = touch ? 30 : 16, l = Math.abs(p[0] - X) < t, r = Math.abs(p[0] - X - W) < t, u = Math.abs(p[1] - Y) < t, d = Math.abs(p[1] - Y - H) < t, inX = p[0] > X - t && p[0] < X + W + t, inY = p[1] > Y - t && p[1] < Y + H + t; act = inX && inY ? { t: 'crop', l: l && !r, r, u: u && !d, d, p, c: [...cur.adj.crop] } : null; if (act && !(act.l || act.r || act.u || act.d)) act.move = true; return; }
   if (tool === 'remove' && rmode !== 'tap' && e.button !== 1) { act = { t: 'brush', s: toSrc(p), p, was: null, late: e.pointerType === 'touch' }; if (sel) { act.was = mk(sel.width, sel.height); act.was.getContext('2d').drawImage(sel, 0, 0); } if (!act.late) dab(act.s, act.s); overlay.p = p; overlay(); return; }
+  if (painting() && e.button !== 1) { act = { t: 'mbrush', p, s: toSrc(p), op: null, late: e.pointerType === 'touch' }; if (!act.late) stroke1(act); overlay.p = p; overlay(); return; }
   act = { t: 'pan', p, x: view.x, y: view.y, moved: false }; if (tool !== 'remove') holdT = setTimeout(() => { if (act?.t === 'pan' && !act.moved) { view.hold = true; draw(); } }, 280);
 };
 st.onpointermove = e => {
-  const p = loc(e); if (tool === 'remove' && rmode !== 'tap' && !pts.size) { overlay.p = p; overlayQ(); } if (!pts.has(e.pointerId)) return; pts.set(e.pointerId, p);
+  const p = loc(e); if ((painting() || (tool === 'remove' && rmode !== 'tap')) && !pts.size) { overlay.p = p; overlayQ(); } if (!pts.has(e.pointerId)) return; pts.set(e.pointerId, p);
   if (g0 && pts.size === 2) { const [a, b] = [...pts.values()], m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; view.x += m[0] - g0.m[0]; view.y += m[1] - g0.m[1]; g0.m = m; layout(); zoomAt(g0.z * Math.hypot(a[0] - b[0], a[1] - b[1]) / g0.d, m); return; } if (!act) return;
   if (act.t === 'brush') { if (act.late && Math.hypot(p[0] - act.p[0], p[1] - act.p[1]) < 5) return; act.late = false; const s = toSrc(p); dab(act.s, s); act.s = s; overlay.p = p; overlayQ(); return; }
+  if (act.t === 'mbrush') { if (act.late && Math.hypot(p[0] - act.p[0], p[1] - act.p[1]) < 5) return; act.late = false; if (!act.op) stroke1(act); if (Math.hypot(p[0] - act.p[0], p[1] - act.p[1]) > 1.5) { act.op.p.push(...toSrc(p).map(r4)); act.p = p; draw(); } overlay.p = p; overlayQ(); return; }
   if (act.t === 'pan') { if (Math.hypot(p[0] - act.p[0], p[1] - act.p[1]) > 6) { act.moved = true; clearTimeout(holdT); } if (act.moved && view.z && !view.hold) { view.x = act.x + p[0] - act.p[0]; view.y = act.y + p[1] - act.p[1]; draw(); } return; }
   const dx = (p[0] - act.p[0]) / box.w, dy = (p[1] - act.p[1]) / box.h; let [x, y, w, h] = act.c; const mn = .04;
   if (act.move) { x = clamp(x + dx, 0, 1 - w); y = clamp(y + dy, 0, 1 - h); } else { let x1 = x + w, y1 = y + h; if (act.l) x = clamp(x + dx, 0, x1 - mn); if (act.r) x1 = clamp(x1 + dx, x + mn, 1); if (act.u) y = clamp(y + dy, 0, y1 - mn); if (act.d) y1 = clamp(y1 + dy, y + mn, 1); w = x1 - x; h = y1 - y;
     const r = rv(); if (r) { const k = r * geoA.h / geoA.w, ay = act.u ? act.c[1] + act.c[3] : act.c[1], ax = act.l ? act.c[0] + act.c[2] : act.c[0]; if (act.l || act.r) h = w / k; else w = h * k; const mw = act.l ? ax : 1 - ax, mh = act.u ? ay : 1 - ay, q = Math.min(1, mw / w, mh / h); w *= q; h *= q; x = act.l ? ax - w : ax; y = act.u ? ay - h : ay; } } cur.adj.crop = [x, y, w, h]; overlayQ();
 };
 st.onpointerup = st.onpointercancel = e => {
-  if (!pts.delete(e.pointerId)) return; clearTimeout(holdT); if (g0) { if (!pts.size) g0 = null; act = null; return; } const a = act; act = null; if (view.hold) { view.hold = false; draw(); return; } if (!a) return; if (a.t === 'brush' && a.late && e.type === 'pointerup') { dab(a.s, a.s); overlay.p = null; overlay(); } if (a.t === 'crop') { draw(); commit(); }
-  if (a.t === 'pan' && !a.moved && e.type === 'pointerup') { if (spot) { const s = toSrc(a.p); if (s[0] >= 0 && s[0] <= 1 && s[1] >= 0 && s[1] <= 1) spotAt(...s); } else if (tool === 'remove') { const s = toSrc(a.p); if (s[0] >= 0 && s[0] <= 1 && s[1] >= 0 && s[1] <= 1) tapAt(...s); } else if (e.timeStamp - (st.last || -1e3) < 320) { st.last = -1e3; view.z ? (view.z = 0, draw()) : zoomAt(Math.max(1 / box.dpr, box.fit * 2), a.p); } else st.last = e.timeStamp; }
+  if (!pts.delete(e.pointerId)) return; clearTimeout(holdT); if (g0) { if (!pts.size) g0 = null; act = null; return; } const a = act; act = null; if (view.hold) { view.hold = false; draw(); return; } if (!a) return; if (a.t === 'brush' && a.late && e.type === 'pointerup') { dab(a.s, a.s); overlay.p = null; overlay(); } if (a.t === 'mbrush') { if (!a.op && e.type === 'pointerup') stroke1(a); if (e.pointerType === 'touch') overlay.p = null; overlay(); if (a.op) commit(); return; } if (a.t === 'crop') { draw(); commit(); }
+  if (a.t === 'pan' && !a.moved && e.type === 'pointerup') { if (spot) { const s = toSrc(a.p); if (s[0] >= 0 && s[0] <= 1 && s[1] >= 0 && s[1] <= 1) spotAt(...s); } else if (tool === 'masks' && mmode === 'tap' && mask()) { const s = toSrc(a.p); if (s[0] >= 0 && s[0] <= 1 && s[1] >= 0 && s[1] <= 1) maskTap(...s); } else if (tool === 'remove') { const s = toSrc(a.p); if (s[0] >= 0 && s[0] <= 1 && s[1] >= 0 && s[1] <= 1) tapAt(...s); } else if (e.timeStamp - (st.last || -1e3) < 320) { st.last = -1e3; view.z ? (view.z = 0, draw()) : zoomAt(Math.max(1 / box.dpr, box.fit * 2), a.p); } else st.last = e.timeStamp; }
 };
 st.onpointerleave = () => { overlay.p = null; overlay(); };
 st.addEventListener('wheel', e => { if (!cur?.base || tool === 'crop') return; e.preventDefault(); zoomAt(box.z * Math.exp(-e.deltaY * (e.ctrlKey ? .01 : .0018)), loc(e)); }, { passive: false });
@@ -348,13 +402,13 @@ function grids() {
   $('luts').replaceChildren(tile('None', false, pickL(null), null, { lut: null }), ...[...luts.values()].sort((a, b) => !!a.builtin - !!b.builtin).map(l => tile(l.name, false, pickL(l.id), l.builtin ? null : () => { luts.delete(l.id); tx('looks', 'readwrite', s => s.delete(l.id)); if (cur?.adj.lut === l.id) { cur.adj.lut = null; commit(); } grids(); draw(); }, { lut: l.id, lutAmt: 100 })));
   $('presets').replaceChildren(...myPresets.map(p => tile(p.name, false, () => cur && useLook(p.adj), () => { myPresets = myPresets.filter(q => q !== p); tx('looks', 'readwrite', s => s.delete(p.id)); grids(); }, { ...p.adj, all: 1 }))); $('looks').replaceChildren(...LOOKS.map(([g, ls]) => el('details', { open: !touch || g === 'Film', ontoggle: lookPics }, el('summary', { textContent: g }), el('div', { className: 'grid' }, ...ls.map(([n, a]) => tile(n, false, () => cur && useLook(a), null, { ...a, all: 1 })))))); marks(); lookPics();
 }
-let picRun = 0; async function pics() { const run = ++picRun; if (!cur?.base) return; for (const b of document.querySelectorAll('.lk')) { if (!b.offsetWidth) continue; if (run !== picRun || !cur?.base || tool !== 'looks') return; const a = Object.assign(fresh(), b.over.all ? {} : structuredClone(cur.adj), structuredClone(b.over)); for (const k of GEO) a[k] = cur.adj[k]; const s = small(a, 150), c = b.firstChild; c.width = s.w; c.height = s.h; c.getContext('2d').putImageData(new ImageData(s.d, s.w, s.h), 0, 0); await new Promise(r => setTimeout(r)); } }
+let picRun = 0; async function pics() { const run = ++picRun; if (!cur?.base) return; for (const b of document.querySelectorAll('.lk')) { if (!b.offsetWidth) continue; if (run !== picRun || !cur?.base || tool !== 'looks') return; const a = Object.assign(fresh(), b.over.all ? {} : structuredClone(cur.adj), structuredClone(b.over)); for (const k of KEEP) a[k] = cur.adj[k]; const s = small(a, 150), c = b.firstChild; c.width = s.w; c.height = s.h; c.getContext('2d').putImageData(new ImageData(s.d, s.w, s.h), 0, 0); await new Promise(r => setTimeout(r)); } }
 async function install(fs) {
   let n = 0, k = 0; const bad = []; busy('Installing looks'); for (const f of fs) { try { const r = await L.readLookFile(f, BASE); bad.push(...r.bad); for (const o of r.out) { const id = 'u' + Date.now() + '-' + nextId++; if (o.kind === 'lut') { const l = { id, kind: 'lut', name: o.name, n: o.n, data: o.data, min: o.min, max: o.max }; luts.set(id, l); tx('looks', 'readwrite', s => s.put(l)); n++; if (fs.length === 1 && r.out.length === 1 && cur) { cur.adj.lut = id; commit(); } } else { const p = { id, kind: 'preset', name: o.name, adj: o.adj }; myPresets.unshift(p); tx('looks', 'readwrite', s => s.put(p)); k++; } } } catch (e) { bad.push(f.name + ': ' + e.message); } } busy(); grids(); if (cur?.base) { sync(); draw(); }
   toast([n && `Installed ${n} LUT${n > 1 ? 's' : ''}.`, k && `Installed ${k} preset${k > 1 ? 's' : ''}.`, bad.length && `Could not use ${bad.slice(0, 3).join('; ')}${bad.length > 3 ? ` and ${bad.length - 3} more` : ''}.`].filter(Boolean).join(' '), bad.length ? 10000 : 5000);
 }
 $('lutAdd').onclick = () => $('lutFile').click(); $('lutFile').onchange = async e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) await install(f); };
-$('psave').onclick = () => { if (!cur) return; const a = structuredClone(cur.adj); for (const k of GEO) delete a[k]; delete a.auto; const p = { id: 'u' + Date.now(), kind: 'preset', name: $('pname').value.trim() || 'My preset ' + (myPresets.length + 1), adj: a }; myPresets.unshift(p); tx('looks', 'readwrite', s => s.put(p)); $('pname').value = ''; grids(); toast('Preset saved.'); };
+$('psave').onclick = () => { if (!cur) return; const a = structuredClone(cur.adj); for (const k of KEEP) delete a[k]; delete a.auto; const p = { id: 'u' + Date.now(), kind: 'preset', name: $('pname').value.trim() || 'My preset ' + (myPresets.length + 1), adj: a }; myPresets.unshift(p); tx('looks', 'readwrite', s => s.put(p)); $('pname').value = ''; grids(); toast('Preset saved.'); };
 $('lutExport').onclick = () => { if (!cur) return; eng.setCurve(curveBytes(cur.adj.curve)); const n = cur.name.replace(/\.[^.]+$/, '') + ' look', t = L.writeCube(eng.bake(cur.adj, lutOf(cur.adj)), n); give(n + '.cube', new Blob([t])); };
 
 /* ---------- export ---------- */
@@ -397,7 +451,7 @@ function outSize(p) {
 function dims() { if (!cur?.base) return; const o = outSize(cur); $('save').disabled = true; ready = null; clearTimeout(estT); ++estN; $('est').replaceChildren(el('b', { textContent: `${o.W} \u00d7 ${o.H}` }), 'The file size appears when you finish changing this'); }
 function freeX() { for (const k of Object.keys(eng.rt)) if (k[0] === 'x') { eng.gl.deleteTexture(eng.rt[k].t); eng.gl.deleteFramebuffer(eng.rt[k].f); delete eng.rt[k]; } }
 async function make(p) {
-  const { w, h, W, H, g, cut } = outSize(p); eng.setCurve(curveBytes(p.adj.curve)); const t = eng.render(p.adj, { w, h, matrix: g.m, full: [g.w, g.h], lut: lutOf(p.adj), pre: 'x', fine: true, out: spaceOf(fmt()) }); let d = eng.read(t); freeX();
+  const { w, h, W, H, g, cut } = outSize(p); eng.setCurve(curveBytes(p.adj.curve)); const t = eng.render(p.adj, { w, h, matrix: g.m, full: [g.w, g.h], lut: lutOf(p.adj), pre: 'x', fine: true, masks: masksOf(p.adj), out: spaceOf(fmt()) }); let d = eng.read(t); freeX();
   if (W !== w || H !== h) { const o = new Uint8ClampedArray(W * H * 4).fill(255), x = W - w >> 1, y = H - h >> 1; for (let j = 0; j < h; j++) o.set(d.subarray(j * w * 4, (j + 1) * w * 4), ((y + j) * W + x) * 4); d = o; }
   const f = fmt(), space = spaceOf(f), r = await F.encode({ space: CARRY.adobe.includes(f) || space !== 'srgb' ? space : null, data: d, w: W, h: H, fmt: f, q: ex.q[f] ?? 100, fixed: fixed(), maxBytes: lossy() && +$('lim').value > 0 ? $('lim').value * 1e6 : 0 }); let b = r.bytes; if (f === 'jpeg' && $('exif').checked) b = F.withExif(b, await F.exifOf(p.blob, space)); return { bytes: b, w: r.w, h: r.h, q: r.q, cut, name: p.name.replace(/\.[^.]+$/, '') + '-edited.' + FM[f][1] };
 }
@@ -426,7 +480,7 @@ $('file').accept = F.ACCEPT; if (/Android/i.test(navigator.userAgent)) $('file')
 $('open').onclick = () => $('file').click(); $('file').onchange = e => { const f = [...e.target.files]; e.target.value = ''; openFiles(f); };
 let dc = 0; addEventListener('dragenter', e => { e.preventDefault(); dc++; $('drop').hidden = false; }); addEventListener('dragleave', () => { if (--dc <= 0) { dc = 0; $('drop').hidden = true; } }); addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); dc = 0; $('drop').hidden = true; if (e.dataTransfer.files.length) openFiles(e.dataTransfer.files); });
 addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])]; if (f.length) openFiles(f); });
-addEventListener('keydown', e => { if ($('about').open) return; if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== 'range') return; const k = e.key.toLowerCase(); if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); step(e.shiftKey ? 1 : -1); } else if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); step(1); } else if (e.ctrlKey || e.metaKey || e.altKey) return; else if (k === 'y') $('cmp').click(); else if (k === '\\' && !e.repeat) { view.hold = !view.hold; draw(); } else if (k === 'a') $('auto').click(); else if (k === 'r') setTool('crop'); else if (k === 'e') setTool('edit'); else if (k === 's') setTool('ai'); else if (k === '[') { brush = clamp(brush - 6, 8, 160); bs.upd(); overlay(); } else if (k === ']') { brush = clamp(brush + 6, 8, 160); bs.upd(); overlay(); } });
+addEventListener('keydown', e => { if ($('about').open) return; if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== 'range') return; const k = e.key.toLowerCase(); if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); step(e.shiftKey ? 1 : -1); } else if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); step(1); } else if (e.ctrlKey || e.metaKey || e.altKey) return; else if (k === 'y') $('cmp').click(); else if (k === '\\' && !e.repeat) { view.hold = !view.hold; draw(); } else if (k === 'a') $('auto').click(); else if (k === 'r') setTool('crop'); else if (k === 'e') setTool('edit'); else if (k === 'm') setTool('masks'); else if (k === 'o' && tool === 'masks') $('mkShow').click(); else if (k === 's') setTool('ai'); else if (k === '[') { brush = clamp(brush - 6, 8, 160); bs.upd(); overlay(); } else if (k === ']') { brush = clamp(brush + 6, 8, 160); bs.upd(); overlay(); } });
 $('view').addEventListener('webglcontextlost', e => e.preventDefault()); $('view').addEventListener('webglcontextrestored', () => { eng.init(); if (cur?.base) { source(cur.base); draw(); } });
 if (inClaude) self.claude.use('desktop').then(async d => { if (d?.fs) { const c = mk(256, 256), x = c.getContext('2d'); x.fillStyle = '#262626'; x.beginPath(); x.roundRect(8, 8, 240, 240, 52); x.fill(); x.globalCompositeOperation = 'lighter'; [['#d9402f', 128, 98], ['#2f9c4a', 98, 150], ['#3a66d8', 158, 150]].forEach(([f, u, v]) => { x.fillStyle = f; x.beginPath(); x.arc(u, v, 56, 0, 7); x.fill(); }); d.app.dock.setIcon(c.toDataURL('image/png')).catch(() => {}); return; } if (!d?.install) return; if (await d.install.state() === 'available') { $('install').hidden = false; $('install').onclick = async () => { try { await d.install.request(); } catch {} }; } }).catch(() => {});
 setTool('edit'); hbtn();

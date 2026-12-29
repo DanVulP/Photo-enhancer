@@ -123,7 +123,7 @@ export function held(src, b, m, others = []) {
   if (cnt < 12 || cnt > body * .4) return null; const o = new ImageData(n, q); for (let i = 0; i < n * q; i++) o.data[i * 4 + 3] = on[i] === 1 ? 255 : 0; g.clearRect(0, 0, n, q); g.putImageData(o, 0, 0); const f = canvas(n, q), e = f.getContext('2d'); for (let t = 0; t < 8; t++) e.drawImage(k, Math.cos(t * .785) * 2, Math.sin(t * .785) * 2); e.drawImage(k, 0, 0); return { canvas: f, x, y, w, h };
 }
 function ai() { if (worker) return; worker = new Worker(new URL('./ai-worker.js', import.meta.url), { type: 'module' }); worker.onmessage = ({ data: d }) => { if ('progress' in d) return onProg(d.progress); const p = wait.get(d.id); wait.delete(d.id); d.err ? p[1](new Error(d.err)) : p[0](d.r); }; worker.onerror = () => { for (const p of wait.values()) p[1](new Error('The removal model could not start.')); wait.clear(); worker = null; }; }
-const ask = (m, move) => new Promise((ok, no) => { ai(); const i = id++; wait.set(i, [ok, no]); worker.postMessage({ id: i, ...m }, move); });
+export const ask = (m, move, prog) => new Promise((ok, no) => { ai(); if (prog) onProg = prog; const i = id++; wait.set(i, [ok, no]); worker.postMessage({ id: i, ...m }, move); });
 // Separate marked areas, each handled on its own so it keeps as much detail as possible
 // Splits off the wide middle of a marked crowd, so that narrow parts and single people beside it can be filled at full size
 function core(d, w, h, r) {

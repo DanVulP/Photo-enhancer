@@ -46,6 +46,24 @@
     <div class="row"><button id="rotl">Rotate left</button><button id="rotr">Rotate right</button><button id="fliph">Flip across</button><button id="flipv">Flip down</button></div>
     <div class="row"><button id="cropReset">Reset crop</button><button id="cropDone" class="main">Done</button></div>
   </section>
+  <section data-t="masks">
+    <h2>Masks</h2>
+    <div id="mkList" class="chips" hidden></div>
+    <div id="mkPick">
+      <p>Change only part of the photo. What do you want to select?</p>
+      <div class="picks" id="mkNew"><button data-m="sky">Sky</button><button data-m="subject">Subject</button><button data-m="background">Background</button><button data-m="brush">Brush</button></div>
+      <p class="note">Sky, Subject and Background are found for you. The first use downloads about 30 MB. Your photo never leaves this device.</p>
+    </div>
+    <div id="mkBox" hidden>
+      <div class="chips tabs" id="mkTabs" role="tablist"></div>
+      <div id="mkSecs"><div data-k="area">
+        <div class="seg" id="mkMode" role="radiogroup" aria-label="Change the area"><button role="radio" data-m="move">Move</button><button role="radio" data-m="tap">Tap</button><button role="radio" data-m="brush">Brush</button><button role="radio" data-m="erase">Unbrush</button></div>
+        <div id="mkBrush"></div>
+        <p class="note" id="mkHint"></p>
+        <div class="row acts"><button id="mkShow">Show area</button><button id="mkInv">Invert</button><button id="mkOn">Turn off</button><button id="mkDel">Delete</button></div>
+      </div></div>
+    </div>
+  </section>
   <section data-t="remove">
     <h2>Remove people and objects</h2>
     <p id="rmHint">Find people marks everyone in the photo. Tap a person to choose them, or tap or brush over anything else you want gone.</p>

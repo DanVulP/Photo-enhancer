@@ -9,6 +9,8 @@ export const PARTS = [
     ['YOLOX (finding people)', 'Megvii', 'Apache-2.0', 'https://github.com/Megvii-BaseDetection/YOLOX', 'Converted and made smaller for this app.'],
     ['MagicTouch (outlining people and objects)', 'Google', 'Apache-2.0', 'https://github.com/google-ai-edge/mediapipe'],
     ['Selfie Segmenter (outlining people in crowds)', 'Google', 'Apache-2.0', 'https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter'],
+    ['U-2-Net (finding the subject for masks)', 'Xuebin Qin and others', 'Apache-2.0', 'https://github.com/xuebinqin/U-2-Net', 'Small version.'],
+    ['Sky finder', 'DanVulP', 'Made for this app', '', 'Built on EfficientNet-Lite by Ross Wightman (Apache-2.0). Learned from photos and point labels in Open Images V7. Those photos are by their Flickr authors, CC BY 2.0. The labels are by Google, CC BY 4.0. No photo is included here.', 'https://storage.googleapis.com/openimages/web/index.html'],
     ['Shadow finder', 'DanVulP', 'Made for this app', '', 'Learned from artificial shadows on photos in Open Images V7. Those photos are by their Flickr authors, CC BY 2.0. None is included here.', 'https://storage.googleapis.com/openimages/web/index.html'],
     ['White balance finder', 'DanVulP', 'Made for this app', '', 'Learned from photos in Open Images V7, re-colored as if taken in other light. Those photos are by their Flickr authors, CC BY 2.0. None is included here.', 'https://storage.googleapis.com/openimages/web/index.html'],
     ['Auto enhance', 'DanVulP', 'Made for this app', '', 'Learned from measurements of photos in Open Images V7. Those photos are by their Flickr authors, CC BY 2.0. None is included here.', 'https://storage.googleapis.com/openimages/web/index.html']]],
