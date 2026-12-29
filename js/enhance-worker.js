@@ -27,14 +27,15 @@ function faithful(hi, lo, n, k) {
     for (let y = 0; y < N; y++) { const v = clamp((y + .5) / 4 - .5, 0, n - 1), y0 = v | 0, y1 = Math.min(n - 1, y0 + 1), fy = v - y0; for (let x = 0; x < N; x++) { const u = clamp((x + .5) / 4 - .5, 0, n - 1), x0 = u | 0, x1 = Math.min(n - 1, x0 + 1), fx = u - x0; hi[c * B + y * N + x] += (e[y0 * n + x0] * (1 - fx) + e[y0 * n + x1] * fx) * (1 - fy) + (e[y1 * n + x0] * (1 - fx) + e[y1 * n + x1] * fx) * fy; } }
   }
 }
-async function run({ kind, bmp, W2, H2, quality }) {
-  stop = false; const s = await session(kind), { size: n, up } = KIND[kind], W = bmp.width, H = bmp.height, a = new OffscreenCanvas(W, H), cx = a.getContext('2d', { willReadFrequently: true }); cx.drawImage(bmp, 0, 0); bmp.close();
-  const out = new OffscreenCanvas(W2, H2), ox = out.getContext('2d'), N = n * up, tile = new OffscreenCanvas(N, N), tx = tile.getContext('2d'), edge = up === 1 ? 16 : 12, ramp = up === 1 ? 32 : 8, stepBy = n - 2 * edge - ramp, xs = [], ys = [];
+async function run({ kind, bmp, W2, H2, quality, wide }) {
+  const cs = { colorSpace: wide ? 'display-p3' : 'srgb' };
+  stop = false; const s = await session(kind), { size: n, up } = KIND[kind], W = bmp.width, H = bmp.height, a = new OffscreenCanvas(W, H), cx = a.getContext('2d', { willReadFrequently: true, ...cs }); cx.drawImage(bmp, 0, 0); bmp.close();
+  const out = new OffscreenCanvas(W2, H2), ox = out.getContext('2d', cs), N = n * up, tile = new OffscreenCanvas(N, N), tx = tile.getContext('2d', cs), edge = up === 1 ? 16 : 12, ramp = up === 1 ? 32 : 8, stepBy = n - 2 * edge - ramp, xs = [], ys = [];
   for (const [L, q] of [[W, xs], [H, ys]]) for (let p = 0; p === 0 || p + ramp < L; p += stepBy) q.push(p);
   let i = 0, t0 = 0; const all = xs.length * ys.length; ox.imageSmoothingQuality = 'high'; post({ fast: s.fast, done: 0, all });
   for (const y of ys) for (const x of xs) {
     if (stop) return { stopped: true }; const lo = read(cx, W, H, x - edge, y - edge, n), r = await s.ses.run({ x: new s.ort.Tensor('float32', lo, [1, 3, n, n]) }), hi = r.y.data; if (up > 1) faithful(hi, lo, n, .4);
-    const im = new ImageData(N, N), o = im.data, P = N * N, E = edge * up, R = ramp * up, al = (q, first) => q < E ? (first ? 1 : 0) : first ? 1 : Math.min(1, (q - E + .5) / R);
+    const im = new ImageData(N, N, cs), o = im.data, P = N * N, E = edge * up, R = ramp * up, al = (q, first) => q < E ? (first ? 1 : 0) : first ? 1 : Math.min(1, (q - E + .5) / R);
     for (let j = 0; j < N; j++) { const ay = al(j, !y); for (let k = 0; k < N; k++) { const p = j * N + k, q = p * 4; o[q] = hi[p] * 255 + .5; o[q + 1] = hi[P + p] * 255 + .5; o[q + 2] = hi[2 * P + p] * 255 + .5; o[q + 3] = ay * al(k, !x) * 255; } }
     tx.putImageData(im, 0, 0); const fx = W2 / W, fy = H2 / H, c = n - edge; ox.save(); ox.beginPath(); const l = x ? Math.floor(x * fx) : 0, t = y ? Math.floor(y * fy) : 0; ox.rect(l, t, Math.ceil((x - edge + c) * fx) - l, Math.ceil((y - edge + c) * fy) - t); ox.clip(); ox.drawImage(tile, (x - edge) * fx, (y - edge) * fy, n * fx, n * fy); ox.restore();
     i++; const now = performance.now(); if (i === 1) t0 = now; post({ done: i, all, left: i > 1 ? (now - t0) / (i - 1) * (all - i) / 1000 : null }); await wait();

@@ -1,4 +1,5 @@
 // Decodes formats the browser cannot open, and encodes exports, away from the page's main thread.
+import { convert, tag, icc } from './color.js';
 const V = new URL('../vendor/', import.meta.url).href, cache = {};
 const script = n => cache[n] ||= import(V + n);
 const wasm = (n, f) => cache[n] ||= import(V + n + '.js').then(m => m.default({ noInitialRun: true, locateFile: p => V + n.split('/')[0] + '/' + (f || p) }));
@@ -51,14 +52,14 @@ const ENC = {
   async webpl(d, w, h) { return (await wasm('webp/webp_enc')).encode(d, w, h, { ...WEBP, lossless: 1, quality: 60, exact: 1 }); },
   async avif(d, w, h, q) { return (await wasm('avif/avif_enc')).encode(d, w, h, { ...AVIF, quality: q }); },
   async png(d, w, h) { const c = new OffscreenCanvas(w, h); c.getContext('2d').putImageData(new ImageData(d, w, h), 0, 0); return new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer()); },
-  async tiff(d, w, h) { // baseline, uncompressed
-    let al = false; for (let i = 3; i < d.length; i += 4) if (d[i] < 255) { al = true; break; } const s = al ? 4 : 3, n = w * h * s, o = new Uint8Array(200 + n), v = new DataView(o.buffer);
-    const tags = [[256, 4, 1, w], [257, 4, 1, h], [258, 3, s, 184], [259, 3, 1, 1], [262, 3, 1, 2], [273, 4, 1, 200], [277, 3, 1, s], [278, 4, 1, h], [279, 4, 1, n], [282, 5, 1, 168], [283, 5, 1, 176 - 8], [296, 3, 1, 2]]; if (al) tags.push([338, 3, 1, 2]);
+  async tiff(d, w, h, q, space) { // baseline, uncompressed
+    let al = false; for (let i = 3; i < d.length; i += 4) if (d[i] < 255) { al = true; break; } const s = al ? 4 : 3, n = w * h * s, prof = space ? icc(space) : null, at = 212, o = new Uint8Array(at + n + (n & 1) + (prof?.length || 0)), v = new DataView(o.buffer);
+    const tags = [[256, 4, 1, w], [257, 4, 1, h], [258, 3, s, 196], [259, 3, 1, 1], [262, 3, 1, 2], [273, 4, 1, at], [277, 3, 1, s], [278, 4, 1, h], [279, 4, 1, n], [282, 5, 1, 168], [283, 5, 1, 176 - 8], [296, 3, 1, 2]]; if (al) tags.push([338, 3, 1, 2]); if (prof) { tags.push([34675, 7, prof.length, at + n + (n & 1)]); o.set(prof, at + n + (n & 1)); }
     o.set([73, 73, 42, 0, 8, 0, 0, 0]); v.setUint16(8, tags.length, true); tags.forEach((t, i) => { const p = 10 + i * 12; v.setUint16(p, t[0], true); v.setUint16(p + 2, t[1], true); v.setUint32(p + 4, t[2], true); t[1] === 3 && t[2] === 1 ? v.setUint16(p + 8, t[3], true) : v.setUint32(p + 8, t[3], true); });
-    // tag table ends at 170 with 13 tags, so the shared values sit after it
-    const base = 172; v.setUint32(base, 300, true); v.setUint32(base + 4, 1, true); for (let i = 0; i < s; i++) v.setUint16(184 + i * 2, 8, true);
+    // tag table ends at 182 with 14 tags, so the shared values sit after it
+    const base = 184; v.setUint32(base, 300, true); v.setUint32(base + 4, 1, true); for (let i = 0; i < s; i++) v.setUint16(196 + i * 2, 8, true);
     tags.forEach((t, i) => { if (t[0] === 282 || t[0] === 283) v.setUint32(10 + i * 12 + 8, base, true); });
-    if (al) o.set(d, 200); else for (let i = 0, k = 200; i < d.length; i += 4) { o[k++] = d[i]; o[k++] = d[i + 1]; o[k++] = d[i + 2]; } return o;
+    if (al) o.set(d, at); else for (let i = 0, k = at; i < d.length; i += 4) { o[k++] = d[i]; o[k++] = d[i + 1]; o[k++] = d[i + 2]; } return o;
   },
 };
 const J2 = { effort: 3, quality: 75, progressive: false, epf: -1, lossyPalette: false, decodingSpeedTier: 0, photonNoiseIso: 0, lossyModular: false, lossless: false };
@@ -71,10 +72,11 @@ Object.assign(ENC, {
     for (let y = 0; y < h; y++) { nx.fill(0); for (let x = 0; x < w; x++) { const i = (y * w + x) * 4, e = (x + 1) * 3, r = c8(f[i] + er[e]), g = c8(f[i + 1] + er[e + 1]), b = c8(f[i + 2] + er[e + 2]), k = (r >> 3) << 10 | (g >> 3) << 5 | b >> 3; let n = memo[k]; if (n < 0) { let best = 1e9; for (let j = 0; j < pal.length; j++) { const p = pal[j], D = (p[0] - r) ** 2 * .3 + (p[1] - g) ** 2 * .59 + (p[2] - b) ** 2 * .11; if (D < best) { best = D; n = j; } } memo[k] = n; } out[y * w + x] = n; const p = pal[n]; [r - p[0], g - p[1], b - p[2]].forEach((v, c) => { v *= .85; er[e + 3 + c] += v * 7 / 16; nx[e - 3 + c] += v * 3 / 16; nx[e + c] += v * 5 / 16; nx[e + 3 + c] += v / 16; }); } [er, nx] = [nx, er]; }
     const g = GIFEncoder(); g.writeFrame(out, w, h, { palette: pal }); g.finish(); return g.bytes();
   },
-  async pdf(d, w, h, q) { // one page, sized so the longer side prints at up to 11 inches
+  async pdf(d, w, h, q, space) { // one page, sized so the longer side prints at up to 11 inches
     const j = new Uint8Array(await ENC.jpeg(flat(d), w, h, q)), k = Math.min(792 / Math.max(w, h), .75), W = (w * k).toFixed(2), H = (h * k).toFixed(2), te = new TextEncoder(), parts = [], at = []; let n = 0; const put = x => { const b = typeof x === 'string' ? te.encode(x) : x; parts.push(b); n += b.length; }, obj = (i, s) => { at[i] = n; put(`${i} 0 obj\n${s}`); }, c = `q ${W} 0 0 ${H} 0 0 cm /I Do Q`;
-    put('%PDF-1.4\n'); obj(1, '<</Type/Catalog/Pages 2 0 R>>\nendobj\n'); obj(2, '<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n'); obj(3, `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${W} ${H}]/Resources<</XObject<</I 4 0 R>>>>/Contents 5 0 R>>\nendobj\n`); obj(4, `<</Type/XObject/Subtype/Image/Width ${w}/Height ${h}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${j.length}>>\nstream\n`); put(j); put('\nendstream\nendobj\n'); obj(5, `<</Length ${c.length}>>\nstream\n${c}\nendstream\nendobj\n`);
-    const x = n; put('xref\n0 6\n0000000000 65535 f \n' + at.slice(1).map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('') + `trailer\n<</Size 6/Root 1 0 R>>\nstartxref\n${x}\n%%EOF\n`); const o = new Uint8Array(n); let p = 0; for (const b of parts) { o.set(b, p); p += b.length; } return o;
+    put('%PDF-1.4\n'); obj(1, '<</Type/Catalog/Pages 2 0 R>>\nendobj\n'); obj(2, '<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n'); obj(3, `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${W} ${H}]/Resources<</XObject<</I 4 0 R>>>>/Contents 5 0 R>>\nendobj\n`); obj(4, `<</Type/XObject/Subtype/Image/Width ${w}/Height ${h}/ColorSpace${space ? '[/ICCBased 6 0 R]' : '/DeviceRGB'}/BitsPerComponent 8/Filter/DCTDecode/Length ${j.length}>>\nstream\n`); put(j); put('\nendstream\nendobj\n'); obj(5, `<</Length ${c.length}>>\nstream\n${c}\nendstream\nendobj\n`);
+    if (space) { const p = icc(space); obj(6, `<</N 3/Alternate/DeviceRGB/Length ${p.length}>>\nstream\n`); put(p); put('\nendstream\nendobj\n'); }
+    const x = n; put(`xref\n0 ${at.length}\n0000000000 65535 f \n` + at.slice(1).map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('') + `trailer\n<</Size ${at.length}/Root 1 0 R>>\nstartxref\n${x}\n%%EOF\n`); const o = new Uint8Array(n); let p = 0; for (const b of parts) { o.set(b, p); p += b.length; } return o;
   },
   async bmp(d, w, h) { d = flat(d); const row = w * 3 + 3 & ~3, o = new Uint8Array(54 + row * h), v = new DataView(o.buffer); o[0] = 66; o[1] = 77; v.setUint32(2, o.length, true); v.setUint32(10, 54, true); v.setUint32(14, 40, true); v.setInt32(18, w, true); v.setInt32(22, h, true); v.setUint16(26, 1, true); v.setUint16(28, 24, true); v.setUint32(34, row * h, true); v.setUint32(38, 11811, true); v.setUint32(42, 11811, true); for (let y = 0; y < h; y++) { let k = 54 + (h - 1 - y) * row, i = y * w * 4; for (let x = 0; x < w; x++, i += 4) { o[k++] = d[i + 2]; o[k++] = d[i + 1]; o[k++] = d[i]; } } return o; },
   async tga(d, w, h) { if (w > 65535 || h > 65535) throw new Error('TGA files cannot be this large.'); const o = new Uint8Array(18 + w * h * 4); o[2] = 2; o[12] = w; o[13] = w >> 8; o[14] = h; o[15] = h >> 8; o[16] = 32; o[17] = 40; for (let i = 0, k = 18; i < d.length; i += 4) { o[k++] = d[i + 2]; o[k++] = d[i + 1]; o[k++] = d[i]; o[k++] = d[i + 3]; } return o; },
@@ -86,13 +88,14 @@ Object.assign(ENC, {
   async psd(d, w, h) { const im = { width: w, height: h, data: d }; return new Uint8Array((await psd()).writePsd({ width: w, height: h, imageData: im, children: [{ name: 'Photo', imageData: im }] }, { generateThumbnail: false })); },
 });
 async function shrink(d, w, h, k) { const a = new OffscreenCanvas(w, h); a.getContext('2d').putImageData(new ImageData(d, w, h), 0, 0); const W = Math.max(1, Math.round(w * k)), H = Math.max(1, Math.round(h * k)), b = new OffscreenCanvas(W, H), x = b.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(a, 0, 0, W, H); return { d: x.getImageData(0, 0, W, H).data, w: W, h: H }; }
-async function encode({ data, w, h, fmt, q, maxBytes, fixed }) {
+async function encode(m) { const r = await pack(m); if (m.space && r.bytes) r.bytes = await tag(r.bytes, m.fmt, m.space, r.w, r.h); return r; }
+async function pack({ data, w, h, fmt, q, maxBytes, fixed, space }) {
   let d = fmt === 'jpeg' ? flat(data) : data;
-  if (!maxBytes || !['jpeg', 'webp', 'avif', 'jxl', 'pdf'].includes(fmt)) { const o = await ENC[fmt](d, w, h, q); if (!o) throw new Error('The photo could not be saved in this format.'); return { bytes: new Uint8Array(o), w, h, q }; }
+  if (!maxBytes || !['jpeg', 'webp', 'avif', 'jxl', 'pdf'].includes(fmt)) { const o = await ENC[fmt](d, w, h, q, space); if (!o) throw new Error('The photo could not be saved in this format.'); return { bytes: new Uint8Array(o), w, h, q }; }
   let best = null, W = w, H = h; d = fmt === 'pdf' ? flat(d) : d;
   for (let round = 0; round < 6; round++) {
     let lo = 40, hi = 95, seen = null;
-    while (lo <= hi) { const m = lo + hi >> 1, o = new Uint8Array(await ENC[fmt](d, W, H, m)); seen = o.length; if (o.length <= maxBytes) { best = { bytes: o, w: W, h: H, q: m }; lo = m + 4; } else hi = m - 4; }
+    while (lo <= hi) { const m = lo + hi >> 1, o = new Uint8Array(await ENC[fmt](d, W, H, m, space)); seen = o.length; if (o.length <= maxBytes) { best = { bytes: o, w: W, h: H, q: m }; lo = m + 4; } else hi = m - 4; }
     if (best) return best;
     if (fixed) throw new Error(`At ${w} by ${h} pixels this photo cannot be that small. Raise the file size limit or choose a smaller photo size.`);
     const s = await shrink(d, W, H, Math.max(.35, Math.min(.85, Math.sqrt(maxBytes / seen) * .95))); d = s.d; W = s.w; H = s.h;
@@ -101,6 +104,6 @@ async function encode({ data, w, h, fmt, q, maxBytes, fixed }) {
 }
 let tail = Promise.resolve();
 self.onmessage = ({ data: m }) => { tail = tail.then(async () => {
-  try { const r = m.op === 'decode' ? await DEC[m.kind](m.buf) : await encode(m); const t = (r.data || r.bytes).buffer; self.postMessage({ id: m.id, r }, t instanceof ArrayBuffer ? [t] : []); }
+  try { const r = m.op === 'decode' ? await DEC[m.kind](m.buf) : m.op === 'convert' ? { width: m.width, height: m.height, data: m.data } : await encode(m); if (m.prof) convert(r.data, m.prof, m.to); const t = (r.data || r.bytes).buffer; self.postMessage({ id: m.id, r }, t instanceof ArrayBuffer ? [t] : []); }
   catch (e) { self.postMessage({ id: m.id, err: String(e?.message || e) }); }
 }); };

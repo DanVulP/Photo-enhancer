@@ -98,6 +98,8 @@
     <label class="fld">Format <select id="fmt"></select></label>
     <div id="qBox"></div>
     <label class="fld" id="limBox">Keep each file under <span><input id="lim" type="number" min="0.02" step="0.1" inputmode="decimal" placeholder="No limit"> MB</span></label>
+    <label class="fld">Color space <select id="space"><option value="srgb">sRGB, best for screens and sharing</option><option value="adobe">Adobe RGB, for printing</option><option value="p3">Display P3, for newer phones</option></select></label>
+    <p class="note" id="spaceNote"></p>
     <label class="fld">Photo size <select id="sizeSel"></select></label>
     <div id="szBox"></div>
     <div class="fld wh" id="whBox"><label>Width <input id="ow" type="number" min="1" max="20000" step="1" inputmode="numeric"></label><span aria-hidden="true">&times;</span><label>Height <input id="oh" type="number" min="1" max="20000" step="1" inputmode="numeric"></label><span>px</span></div>

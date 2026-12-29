@@ -1,5 +1,7 @@
 import { Engine } from './gl.js';
 import * as LT from './light.js';
+import { CARRY, SPACE } from './color.js';
+import { sheet } from './wide.js';
 import * as F from './formats.js';
 import * as AE from './auto.js';
 import * as SC from './scan.js';
@@ -32,6 +34,7 @@ let eng; try { eng = new Engine($('view')); } catch (e) { $('stage').textContent
 const photos = []; let cur = null, clip = null, tool = 'edit', nextId = 1, looks = [], myPresets = [];
 const luts = new Map(L.builtinLuts.map(l => [l.id, l])), lutOf = a => a.lut ? luts.get(a.lut) : null;
 const MAX = { edge: Math.min(eng.maxTex, touch ? 6144 : 12000), px: touch ? 2.6e7 : 7e7 };
+const source = c => { eng.setSource(c); eng.noise = AE.noise(c); };
 const view = { z: 0, x: 0, y: 0, split: null, hold: false }; // z 0 means fit
 let geoA = null;
 
@@ -48,8 +51,10 @@ const busy = (m, v, stoppable) => { $('busy').hidden = !m; if (m) { $('busy').fi
 const mb = n => n >= 1e6 ? (n / 1e6).toFixed(n < 1e7 ? 2 : 1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
 
 /* ---------- geometry: finished photo <-> original pixels ---------- */
+// A crop that starts and ends between pixels would soften the whole photo, so it is moved to the nearest pixel
+const whole = ([x, y, w, h], W, H) => { const l = Math.round(x * W), t = Math.round(y * H), r = Math.max(l + 1, Math.round((x + w) * W)), b = Math.max(t + 1, Math.round((y + h) * H)); return [l / W, t / H, (r - l) / W, (b - t) / H]; };
 function geom(a, full = false) {
-  const W = cur.base.width, H = cur.base.height, odd = a.rot % 2, w = odd ? H : W, h = odd ? W : H, t = a.angle * Math.PI / 180, c = Math.cos(t), s = Math.sin(t), k = Math.abs(c) + Math.abs(s) * Math.max(w / h, h / w), [cx, cy, cw, ch] = full ? [0, 0, 1, 1] : a.crop;
+  const W = cur.base.width, H = cur.base.height, odd = a.rot % 2, w = odd ? H : W, h = odd ? W : H, t = a.angle * Math.PI / 180, c = Math.cos(t), s = Math.sin(t), k = Math.abs(c) + Math.abs(s) * Math.max(w / h, h / w), [cx, cy, cw, ch] = full ? [0, 0, 1, 1] : a.angle ? a.crop : whole(a.crop, w, h);
   const map = (u, v) => { let x = (cx + u * cw - .5) * w / k, y = (cy + v * ch - .5) * h / k; [x, y] = [x * c + y * s, -x * s + y * c]; x *= a.fx; y *= a.fy; for (let i = 0; i < a.rot; i++) [x, y] = [y, -x]; return [x / W + .5, y / H + .5]; };
   const o = map(0, 0), i = map(1, 0), j = map(0, 1), m = [i[0] - o[0], i[1] - o[1], 0, j[0] - o[0], j[1] - o[1], 0, o[0], o[1], 1];
   return { m, w: Math.max(1, Math.round(w * cw / k)), h: Math.max(1, Math.round(h * ch / k)), map, inv(x, y) { const d = m[0] * m[4] - m[3] * m[1], X = x - m[6], Y = y - m[7]; return [(X * m[4] - Y * m[3]) / d, (Y * m[0] - X * m[1]) / d]; } };
@@ -91,7 +96,7 @@ let cKey, cVal; function curveBytes(c) { const k = JSON.stringify(c); if (k === 
 const snap = p => JSON.stringify([p.adj, p.np]);
 function commit() { const p = cur; if (!p) return; const s = snap(p); if (p.hist[p.hi] === s) return; if (tool === 'ai') setTimeout(aiUi); p.hist.length = p.hi + 1; p.hist.push(s); if (p.hist.length > 120) p.hist.shift(); p.hi = p.hist.length - 1; p.dirtyOut = true; hbtn(); keep(p); clearTimeout(p.tt); p.tt = setTimeout(() => thumb(p), 400); }
 const hbtn = () => { $('undo').disabled = !cur || cur.hi <= 0; $('redo').disabled = !cur || cur.hi >= cur.hist.length - 1; $('paste').disabled = !clip; };
-function step(d) { const p = cur; if (!p?.base || !$('busy').hidden || p.hi + d < 0 || p.hi + d >= p.hist.length) return; p.hi += d; const [a, n] = JSON.parse(p.hist[p.hi]); p.adj = a; if (n !== p.np || a.denoise !== p.dnAt) { p.np = n; bake(p); eng.setSource(p.base); clearSel(); } hbtn(); sync(); draw(); keep(p); lookPics(); estimate(); clearTimeout(p.tt); p.tt = setTimeout(() => thumb(p), 400); }
+function step(d) { const p = cur; if (!p?.base || !$('busy').hidden || p.hi + d < 0 || p.hi + d >= p.hist.length) return; p.hi += d; const [a, n] = JSON.parse(p.hist[p.hi]); p.adj = a; if (n !== p.np || a.denoise !== p.dnAt) { p.np = n; bake(p); source(p.base); clearSel(); } hbtn(); sync(); draw(); keep(p); lookPics(); estimate(); clearTimeout(p.tt); p.tt = setTimeout(() => thumb(p), 400); }
 function bake(p) { const x = p.base.getContext('2d'); x.clearRect(0, 0, p.base.width, p.base.height); x.drawImage(p.orig, 0, 0); if (p.dn && p.adj.denoise) { x.globalAlpha = p.adj.denoise / 100; x.drawImage(p.dn, 0, 0, p.base.width, p.base.height); x.globalAlpha = 1; } p.dnAt = p.adj.denoise; for (const q of p.patches.slice(0, p.np)) x.drawImage(q.canvas, q.x, q.y); }
 function thumb(p) { if (p !== cur || !p.base) return; const s = small(p.adj, 160), c = mk(s.w, s.h); c.getContext('2d').putImageData(new ImageData(s.d, s.w, s.h), 0, 0); p.thumb = c.toDataURL('image/jpeg', .8); strip(); keep(p); }
 
@@ -107,7 +112,7 @@ async function show(p) {
   if (my !== turn) return; cur = p; strip(); $('fname').textContent = p.name; $('credit').replaceChildren(); clearSel(); view.z = 0; people = []; busy('Opening ' + p.name);
   try { p.patches = []; await load(p); } catch (e) { if (my !== turn) return; busy(); drop(p); toast(p.name + ': ' + e.message, 9000); return; }
   if (my !== turn) { p.stored = p.patches; p.patches = []; p.orig = p.base = null; return; }
-  p.base = mk(p.orig.width, p.orig.height); bake(p); eng.setSource(p.base); if (!p.hist.length) { p.hist = [snap(p)]; p.hi = 0; } else { p.hist[p.hi] = snap(p); }
+  p.base = sheet(p.orig.width, p.orig.height, p.orig.wide); bake(p); source(p.base); if (!p.hist.length) { p.hist = [snap(p)]; p.hi = 0; } else { p.hist[p.hi] = snap(p); }
   if (p.sample) $('credit').append('Sample: ', el('a', { href: p.sample.url, target: '_blank', rel: 'noopener', textContent: p.sample.title }), ` by ${p.sample.by}, `, el('a', { href: p.sample.lic, target: '_blank', rel: 'noopener', textContent: 'CC BY 2.0' }));
   busy(); hbtn(); sync(); paint(); thumb(p); lookPics(); estimate(); if (tool === 'remove') hint(); if (tool === 'ai') aiUi(); keep(p);
 }
@@ -232,8 +237,8 @@ async function tapAt(sx, sy) {
 }
 $('rmGo').onclick = async () => {
   if (!cur?.base || !sel || !$('busy').hidden) return; const p = cur, rs = R.regions(sel); if (!rs.length) return clearSel(); busy('Removing'); const wk = mk(sel.width, sel.height); wk.getContext('2d').drawImage(sel, 0, 0); const t0 = p.np; p.patches.length = p.np;
-  try { for (let i = 0; i < rs.length; i++) { const q = await R.erase(p.base, wk, rs[i], v => v <= 1 ? busy('Downloading the removal model, first time only', v) : busy(rs.length > 1 ? `Filling in area ${i + 1} of ${rs.length}` : 'Filling in the background', v >= 3 ? (i + v - 3) / rs.length : null)); if (p !== cur) return; p.patches.push(q); p.np++; p.base.getContext('2d').drawImage(q.canvas, q.x, q.y); const r = rs[i]; wk.getContext('2d').clearRect((r.x - .005) * wk.width, (r.y - .005) * wk.height, (r.w + .01) * wk.width, (r.h + .01) * wk.height); } eng.setSource(p.base); people = people.filter(x => !x.on); sel = null; $('rmGo').disabled = true; commit(); lookPics(); }
-  catch (e) { p.patches.length = p.np = t0; bake(p); eng.setSource(p.base); toast('Removal did not work: ' + e.message, 9000); } finally { busy(); hint(); draw(); }
+  try { for (let i = 0; i < rs.length; i++) { const q = await R.erase(p.base, wk, rs[i], v => v <= 1 ? busy('Downloading the removal model, first time only', v) : busy(rs.length > 1 ? `Filling in area ${i + 1} of ${rs.length}` : 'Filling in the background', v >= 3 ? (i + v - 3) / rs.length : null)); if (p !== cur) return; p.patches.push(q); p.np++; p.base.getContext('2d').drawImage(q.canvas, q.x, q.y); const r = rs[i]; wk.getContext('2d').clearRect((r.x - .005) * wk.width, (r.y - .005) * wk.height, (r.w + .01) * wk.width, (r.h + .01) * wk.height); } source(p.base); people = people.filter(x => !x.on); sel = null; $('rmGo').disabled = true; commit(); lookPics(); }
+  catch (e) { p.patches.length = p.np = t0; bake(p); source(p.base); toast('Removal did not work: ' + e.message, 9000); } finally { busy(); hint(); draw(); }
 };
 
 /* ---------- AI tools: scanner, Denoise, Super Resolution, match a photo ---------- */
@@ -264,10 +269,10 @@ function advice() {
   $('allFix').hidden = sets.length < 2; $('allFix').textContent = `Apply all ${sets.length} edits`; $('allFix').onclick = () => put(sets);
   $('tips').replaceChildren(...st.tips.map(t => el('li', { textContent: t }))); $('forStyle').replaceChildren(...st.look.map(n => { const l = look(n), b = el('button', { className: 'lk', onclick: () => useLook(l[1]) }, el('canvas'), el('span', { textContent: n })), q = small({ ...plain(), ...structuredClone(l[1]) }, 150), c = b.firstChild; c.width = q.w; c.height = q.h; c.getContext('2d').putImageData(new ImageData(q.d, q.w, q.h), 0, 0); return el('div', {}, b); }));
 }
-let dnQ; const redn = () => { cancelAnimationFrame(dnQ); dnQ = requestAnimationFrame(() => { if (!cur?.base) return; bake(cur); eng.setSource(cur.base); draw(); }); }; slider($('dnBox'), 'Denoise strength', 0, 100, 1, () => A().denoise, v => cur && (cur.adj.denoise = v), { def: 80, live: redn });
+let dnQ; const redn = () => { cancelAnimationFrame(dnQ); dnQ = requestAnimationFrame(() => { if (!cur?.base) return; bake(cur); source(cur.base); draw(); }); }; slider($('dnBox'), 'Denoise strength', 0, 100, 1, () => A().denoise, v => cur && (cur.adj.denoise = v), { def: 80, live: redn });
 $('dnGo').onclick = async () => {
   if (!cur?.base || cur.dn || !$('busy').hidden) return; const p = cur, lock = await awake(); busy('Getting ready');
-  try { const bmp = await createImageBitmap(p.orig), r = await work({ kind: 'denoise', bmp, W2: p.orig.width, H2: p.orig.height, quality: .95 }, [bmp], aiNote('Removing noise')); if (r.stopped || p !== cur) return; p.dn = r.bmp; p.dnBlob = r.blob; p.adj.denoise = 80; bake(p); eng.setSource(p.base); if (scanStyle?.p === p) scanStyle.noise = 0; sync(); draw(); commit(); lookPics(); toast('Noise removed. Use Denoise strength to bring some grain back.'); }
+  try { const bmp = await createImageBitmap(p.orig), r = await work({ kind: 'denoise', bmp, W2: p.orig.width, H2: p.orig.height, quality: .95, wide: p.orig.wide }, [bmp], aiNote('Removing noise')); if (r.stopped || p !== cur) return; p.dn = r.bmp; p.dnBlob = r.blob; p.adj.denoise = 80; bake(p); source(p.base); if (scanStyle?.p === p) scanStyle.noise = 0; sync(); draw(); commit(); lookPics(); toast('Noise removed. Use Denoise strength to bring some grain back.'); }
   catch (e) { toast('Denoise did not work: ' + e.message, 9000); } finally { lock?.release?.(); busy(); aiUi(); }
 };
 let srBy = 2; for (const b of $('srBy').children) b.onclick = () => { srBy = +b.dataset.m; aiUi(); };
@@ -275,8 +280,8 @@ function srSize() { const g = geom(cur.adj), k = Math.min(srBy, MAX.edge / Math.
 $('srGo').onclick = async () => {
   if (!cur?.base || !$('busy').hidden) return; const p = cur, o = srSize(), lock = await awake(); if (o.k < 1.15) return toast($('srInfo').textContent, 9000); busy('Getting ready');
   try {
-    const a = plain(), g = geom(a), w = Math.round(g.w), h = Math.round(g.h); eng.setCurve(curveBytes(a.curve)); const t = eng.render(a, { w, h, matrix: g.m, full: [g.w, g.h], lut: null, pre: 'x' }), c = mk(w, h); c.getContext('2d').putImageData(new ImageData(eng.read(t), w, h), 0, 0); freeX();
-    const bmp = await createImageBitmap(c); c.width = 0; const r = await work({ kind: 'sr', bmp, W2: o.w, H2: o.h, quality: .96 }, [bmp], aiNote('Enlarging')); if (r.stopped || p !== cur) return; let blob = r.blob; try { const e = await F.exifOf(p.blob); if (e) blob = new Blob([F.withExif(new Uint8Array(await blob.arrayBuffer()), e)], { type: 'image/jpeg' }); } catch {}
+    const a = plain(), g = geom(a), w = Math.round(g.w), h = Math.round(g.h); eng.setCurve(curveBytes(a.curve)); const t = eng.render(a, { w, h, matrix: g.m, full: [g.w, g.h], lut: null, pre: 'x', out: eng.space }), wide = p.base.wide, c = sheet(w, h, wide); c.getContext('2d').putImageData(new ImageData(eng.read(t), w, h, { colorSpace: wide ? 'display-p3' : 'srgb' }), 0, 0); freeX();
+    const bmp = await createImageBitmap(c); c.width = 0; const r = await work({ kind: 'sr', bmp, W2: o.w, H2: o.h, quality: .96, wide }, [bmp], aiNote('Enlarging')); if (r.stopped || p !== cur) return; let blob = r.blob; try { const e = await F.exifOf(p.blob, wide ? 'p3' : 'srgb'); if (e) blob = new Blob([F.withExif(new Uint8Array(await blob.arrayBuffer()), e)], { type: 'image/jpeg' }); } catch {}
     const adj = structuredClone(p.adj); for (const k of GEO) adj[k] = structuredClone(BASE[k]); const q = add(blob, p.name.replace(/\.[^.]+$/, '') + `-${srBy}x.jpg`, { adj, ...(p.sample ? { sample: p.sample } : {}) }); busy(); await show(q); toast(`Enlarged to ${o.w} \u00d7 ${o.h}. The original is still open beside it.`);
   } catch (e) { toast('Super Resolution did not work: ' + e.message, 9000); } finally { lock?.release?.(); busy(); aiUi(); }
 };
@@ -358,8 +363,8 @@ const FM = { // name, extension, note
   tiff: ['TIFF, no compression', 'tif', 'TIFF stores every pixel with no compression at all. Files are large and suit print or more editing.'], png: ['PNG, lossless', 'png', 'PNG keeps every pixel exactly and still packs the file.'], psd: ['PSD, for Photoshop', 'psd', 'Opens in Photoshop with the photo on its own layer. Your slider edits are baked in.'], bmp: ['BMP, no compression', 'bmp', 'A plain Windows picture with no compression.'], webpl: ['WebP, lossless', 'webp', 'Keeps every pixel exactly, usually smaller than PNG.'], jxll: ['JPEG XL, lossless', 'jxl', 'Keeps every pixel exactly. Many programs cannot open it yet.'], tga: ['TGA, no compression', 'tga', 'Used by games and 3D programs.'], qoi: ['QOI, lossless', 'qoi', 'Keeps every pixel exactly and is quick to open in programs that know it.'] };
 const LIST = { small: ['jpeg', 'webp', 'avif', 'jxl', 'pdf', 'gif'], full: ['tiff', 'png', 'psd', 'bmp', 'webpl', 'jxll', 'tga', 'qoi'] }, LOSSY = ['jpeg', 'webp', 'avif', 'jxl', 'pdf'];
 const SIZES = [['orig', 'Original size'], ['pct', 'Percentage'], ['custom', 'Custom size'], ['1080x1080', 'Square post, 1080 \u00d7 1080'], ['1080x1350', 'Portrait post, 1080 \u00d7 1350'], ['1080x1920', 'Story, 1080 \u00d7 1920'], ['1920x1080', 'Full HD, 1920 \u00d7 1080'], ['3840x2160', '4K, 3840 \u00d7 2160'], ['1800x1200', '6 \u00d7 4 inch print, 1800 \u00d7 1200'], ['413x531', 'ID photo 35 \u00d7 45 mm, 413 \u00d7 531']];
-const ex = { mode: 'small', fmt: { small: 'jpeg', full: 'tiff' }, q: { jpeg: 82, webp: 80, avif: 60, jxl: 78, pdf: 88 }, scale: 100, size: 'orig', w: 0, h: 0, lock: true, how: 'fill' }; const fmt = () => ex.fmt[ex.mode], lossy = () => ex.mode === 'small' && LOSSY.includes(fmt());
-try { const o = JSON.parse(localStorage.getItem('darkroom-export') || '{}'); for (const k in o) if (k in ex && typeof o[k] === typeof ex[k]) ex[k] = k === 'q' || k === 'fmt' ? { ...ex[k], ...o[k] } : o[k]; if (!LIST[ex.mode]) ex.mode = 'small'; for (const m in LIST) if (!LIST[m].includes(ex.fmt[m])) ex.fmt[m] = LIST[m][0]; if (!SIZES.some(s => s[0] === ex.size)) ex.size = 'orig'; } catch {}
+const ex = { mode: 'small', fmt: { small: 'jpeg', full: 'tiff' }, q: { jpeg: 82, webp: 80, avif: 60, jxl: 78, pdf: 88 }, scale: 100, space: 'srgb', size: 'orig', w: 0, h: 0, lock: true, how: 'fill' }; const fmt = () => ex.fmt[ex.mode], lossy = () => ex.mode === 'small' && LOSSY.includes(fmt()), spaceOf = f => ex.space !== 'srgb' && CARRY[ex.space].includes(f) ? ex.space : 'srgb';
+try { const o = JSON.parse(localStorage.getItem('darkroom-export') || '{}'); for (const k in o) if (k in ex && typeof o[k] === typeof ex[k]) ex[k] = k === 'q' || k === 'fmt' ? { ...ex[k], ...o[k] } : o[k]; if (!LIST[ex.mode]) ex.mode = 'small'; for (const m in LIST) if (!LIST[m].includes(ex.fmt[m])) ex.fmt[m] = LIST[m][0]; if (!SIZES.some(s => s[0] === ex.size)) ex.size = 'orig'; if (!SPACE[ex.space]) ex.space = 'srgb'; } catch {}
 const keepEx = () => { try { localStorage.setItem('darkroom-export', JSON.stringify(ex)); } catch {} };
 $('sizeSel').replaceChildren(...SIZES.map(([value, textContent]) => el('option', { value, textContent })));
 const qs = slider($('qBox'), 'Quality', 10, 100, 1, () => ex.q[fmt()] ?? 100, v => ex.q[fmt()] = v, { zero: 10, live: () => {}, done: () => estimate(), def: 82 }), ss = slider($('szBox'), 'Percent of the photo', 10, 200, 1, () => ex.scale, v => ex.scale = v, { zero: 100, live: () => dims(), done: () => estimate(), def: 100 });
@@ -368,11 +373,14 @@ function relock() { if (cur?.base && locked()) { const g = geom(cur.adj); if (!e
 function exUi() {
   relock(); [...$('emode').children].forEach(b => b.setAttribute('aria-checked', b.dataset.m === ex.mode)); $('fmt').replaceChildren(...LIST[ex.mode].map(k => el('option', { value: k, textContent: FM[k][0] }))); $('fmt').value = fmt(); $('qBox').hidden = !lossy() || +$('lim').value > 0; $('limBox').hidden = !lossy(); $('exBox').hidden = fmt() !== 'jpeg';
   $('fmtNote').textContent = FM[fmt()][2] + (zipped(fmt()) ? ' It is saved inside a zip.' : '') + (ex.mode === 'small' ? '' : ' Saving a JPEG this way stops further loss, but cannot bring back detail the JPEG already dropped.');
+  const can = k => k === 'srgb' || CARRY[k].includes(fmt()), sp = spaceOf(fmt()); for (const o of $('space').options) o.disabled = !can(o.value); $('space').value = sp;
+  $('spaceNote').textContent = (cur?.orig ? `This photo came in as ${cur.orig.space}. ` : '') + (sp === 'srgb' ? can('adobe') ? 'sRGB looks right everywhere.' : `${FM[fmt()][0].split(',')[0]} files are saved in ${can('p3') ? 'sRGB or Display P3' : 'sRGB'}.` : (cur?.base && !cur.base.wide ? 'It has no colors beyond sRGB, so this will not make it more colorful. ' : '') + (sp === 'adobe' ? 'Choose Adobe RGB when a print shop asks for it. Apps that ignore color profiles show it too dull.' : 'Shows richer color on newer phones and Apple screens.'));
   $('sizeSel').value = ex.size; $('szBox').hidden = ex.size !== 'pct'; $('whBox').hidden = $('lockBox').hidden = ex.size !== 'custom'; $('howBox').hidden = !fixed() || locked(); $('lock').checked = ex.lock; $('how').value = ex.how; for (const k of ['w', 'h']) if (document.activeElement !== $('o' + k)) $('o' + k).value = ex[k] || ''; qs.upd(); ss.upd();
 }
 for (const b of $('emode').children) b.onclick = () => { ex.mode = b.dataset.m; exUi(); estimate(); }; $('fmt').onchange = () => { ex.fmt[ex.mode] = $('fmt').value; exUi(); estimate(); }; $('lim').onchange = () => { exUi(); estimate(); }; $('exif').onchange = () => estimate();
 $('sizeSel').onchange = () => { ex.size = $('sizeSel').value; if (fixed() && ex.size !== 'custom') { [ex.w, ex.h] = ex.size.split('x').map(Number); ex.how = 'fill'; } else if (ex.size === 'custom' && cur?.base && !(ex.w && ex.h)) { const g = geom(cur.adj); ex.w = g.w; ex.h = g.h; } exUi(); estimate(); };
 for (const k of ['w', 'h']) { $('o' + k).oninput = () => { const v = Math.round(+$('o' + k).value); if (!(v > 0)) return; ex[k] = Math.min(v, 20000); if (ex.lock && cur?.base) { const g = geom(cur.adj); if (k === 'w') $('oh').value = ex.h = Math.max(1, Math.round(ex.w * g.h / g.w)); else $('ow').value = ex.w = Math.max(1, Math.round(ex.h * g.w / g.h)); } dims(); overlay(); }; $('o' + k).onchange = () => { $('o' + k).value = ex[k] || ''; estimate(); }; }
+$('space').onchange = () => { ex.space = $('space').value; estimate(); };
 $('lock').onchange = () => { ex.lock = $('lock').checked; exUi(); estimate(); }; $('how').onchange = () => { ex.how = $('how').value; estimate(); };
 // The part of the finished photo that a fixed shape keeps, as x, y, width, height from 0 to 1
 function keepBox(g) { if (!fixed() || locked() || ex.how !== 'fill' || !ex.w || !ex.h) return null; const k = (ex.w / ex.h) / (g.w / g.h); return k < 1 ? [(1 - k) / 2, 0, k, 1] : [0, (1 - 1 / k) / 2, 1, 1 / k]; }
@@ -387,9 +395,9 @@ function outSize(p) {
 function dims() { if (!cur?.base) return; const o = outSize(cur); $('save').disabled = true; ready = null; clearTimeout(estT); ++estN; $('est').replaceChildren(el('b', { textContent: `${o.W} \u00d7 ${o.H}` }), 'The file size appears when you finish changing this'); }
 function freeX() { for (const k of Object.keys(eng.rt)) if (k[0] === 'x') { eng.gl.deleteTexture(eng.rt[k].t); eng.gl.deleteFramebuffer(eng.rt[k].f); delete eng.rt[k]; } }
 async function make(p) {
-  const { w, h, W, H, g, cut } = outSize(p); eng.setCurve(curveBytes(p.adj.curve)); const t = eng.render(p.adj, { w, h, matrix: g.m, full: [g.w, g.h], lut: lutOf(p.adj), pre: 'x' }); let d = eng.read(t); freeX();
+  const { w, h, W, H, g, cut } = outSize(p); eng.setCurve(curveBytes(p.adj.curve)); const t = eng.render(p.adj, { w, h, matrix: g.m, full: [g.w, g.h], lut: lutOf(p.adj), pre: 'x', fine: true, out: spaceOf(fmt()) }); let d = eng.read(t); freeX();
   if (W !== w || H !== h) { const o = new Uint8ClampedArray(W * H * 4).fill(255), x = W - w >> 1, y = H - h >> 1; for (let j = 0; j < h; j++) o.set(d.subarray(j * w * 4, (j + 1) * w * 4), ((y + j) * W + x) * 4); d = o; }
-  const f = fmt(), r = await F.encode({ data: d, w: W, h: H, fmt: f, q: ex.q[f] ?? 100, fixed: fixed(), maxBytes: lossy() && +$('lim').value > 0 ? $('lim').value * 1e6 : 0 }); let b = r.bytes; if (f === 'jpeg' && $('exif').checked) b = F.withExif(b, await F.exifOf(p.blob)); return { bytes: b, w: r.w, h: r.h, q: r.q, cut, name: p.name.replace(/\.[^.]+$/, '') + '-edited.' + FM[f][1] };
+  const f = fmt(), space = spaceOf(f), r = await F.encode({ space: CARRY.adobe.includes(f) || space !== 'srgb' ? space : null, data: d, w: W, h: H, fmt: f, q: ex.q[f] ?? 100, fixed: fixed(), maxBytes: lossy() && +$('lim').value > 0 ? $('lim').value * 1e6 : 0 }); let b = r.bytes; if (f === 'jpeg' && $('exif').checked) b = F.withExif(b, await F.exifOf(p.blob, space)); return { bytes: b, w: r.w, h: r.h, q: r.q, cut, name: p.name.replace(/\.[^.]+$/, '') + '-edited.' + FM[f][1] };
 }
 let estT, estN = 0, ready = null; function estimate() { ready = null; clearTimeout(estT); if (tool !== 'export' || !cur?.base) return; exUi(); keepEx(); overlay(); $('save').disabled = true; $('est').textContent = 'Working out the file size'; estT = setTimeout(async () => { const n = ++estN, p = cur; try { const r = await make(p); if (n !== estN || p !== cur || ready) return; ready = r; const o = p.blob.size, s = r.bytes.length, c = Math.round((s / o - 1) * 100); $('est').replaceChildren(el('b', { textContent: mb(s) }), `${r.w} \u00d7 ${r.h}${$('lim').value > 0 && lossy() ? `, quality ${r.q}` : ''}.${r.cut ? ' That is the largest this device can make.' : ''} The original is ${mb(o)}${c ? `, so this is ${Math.abs(c) >= 1000 ? Math.round(s / o) + ' times the size' : Math.abs(c) + '% ' + (c < 0 ? 'smaller' : 'larger')}` : ''}.`); $('save').disabled = false; } catch (e) { if (n === estN) $('est').textContent = e.message; } }, 250); }
 let dl = null; const dlP = inClaude ? self.claude.use('downloads').then(d => dl = d).catch(() => null) : Promise.resolve();
@@ -417,7 +425,7 @@ $('open').onclick = () => $('file').click(); $('file').onchange = e => { const f
 let dc = 0; addEventListener('dragenter', e => { e.preventDefault(); dc++; $('drop').hidden = false; }); addEventListener('dragleave', () => { if (--dc <= 0) { dc = 0; $('drop').hidden = true; } }); addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); dc = 0; $('drop').hidden = true; if (e.dataTransfer.files.length) openFiles(e.dataTransfer.files); });
 addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])]; if (f.length) openFiles(f); });
 addEventListener('keydown', e => { if ($('about').open) return; if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== 'range') return; const k = e.key.toLowerCase(); if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); step(e.shiftKey ? 1 : -1); } else if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); step(1); } else if (e.ctrlKey || e.metaKey || e.altKey) return; else if (k === 'y') $('cmp').click(); else if (k === '\\' && !e.repeat) { view.hold = !view.hold; draw(); } else if (k === 'a') $('auto').click(); else if (k === 'r') setTool('crop'); else if (k === 'e') setTool('edit'); else if (k === 's') setTool('ai'); else if (k === '[') { brush = clamp(brush - 6, 8, 160); bs.upd(); overlay(); } else if (k === ']') { brush = clamp(brush + 6, 8, 160); bs.upd(); overlay(); } });
-$('view').addEventListener('webglcontextlost', e => e.preventDefault()); $('view').addEventListener('webglcontextrestored', () => { eng.init(); if (cur?.base) { eng.setSource(cur.base); draw(); } });
+$('view').addEventListener('webglcontextlost', e => e.preventDefault()); $('view').addEventListener('webglcontextrestored', () => { eng.init(); if (cur?.base) { source(cur.base); draw(); } });
 if (inClaude) self.claude.use('desktop').then(async d => { if (d?.fs) { const c = mk(256, 256), x = c.getContext('2d'); x.fillStyle = '#262626'; x.beginPath(); x.roundRect(8, 8, 240, 240, 52); x.fill(); x.globalCompositeOperation = 'lighter'; [['#d9402f', 128, 98], ['#2f9c4a', 98, 150], ['#3a66d8', 158, 150]].forEach(([f, u, v]) => { x.fillStyle = f; x.beginPath(); x.arc(u, v, 56, 0, 7); x.fill(); }); d.app.dock.setIcon(c.toDataURL('image/png')).catch(() => {}); return; } if (!d?.install) return; if (await d.install.state() === 'available') { $('install').hidden = false; $('install').onclick = async () => { try { await d.install.request(); } catch {} }; } }).catch(() => {});
 setTool('edit'); hbtn();
 (async () => {
