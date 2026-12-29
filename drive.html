@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Photo darkroom and Google Drive</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><meta name="theme-color" content="#191919"><link rel="icon" href="icons/192.png">
+<style>body{margin:0;min-height:100dvh;background:#191919;color:#ededed;font:16px/1.5 "Instrument Sans",system-ui,sans-serif;display:grid;place-items:center}main{width:min(420px,calc(100vw - 40px))}h1{font-size:22px;line-height:1.25;margin:0 0 8px}p{color:#bdbdbd;margin:0 0 18px}button,a.b{display:block;width:100%;box-sizing:border-box;text-align:center;font:inherit;min-height:48px;line-height:48px;border:0;border-radius:8px;margin-top:10px;background:#323232;color:#ededed;text-decoration:none;cursor:pointer}#go{background:#ededed;color:#191919;font-weight:600}#go:disabled{opacity:.5}:focus-visible{outline:2px solid #6fb6ff;outline-offset:2px}[hidden]{display:none}.s{font-size:14px}a{color:#9fcdff}</style>
+</head><body><main><h1 id="h"></h1><p id="m" role="status"></p><button id="go" disabled>Continue with Google</button><a class="b" href="./">Back to the app</a><p class="s" style="margin-top:18px"><a href="privacy.html">How your data is handled</a></p></main>
+<script type="module">
+import { CLIENT_ID, API_KEY } from './js/drive-config.js';
+const $ = i => document.getElementById(i), KEY = 'dark-drive', SCOPE = 'https://www.googleapis.com/auth/drive.file', want = new URLSearchParams(location.search).get('do'), todo = ['folder', 'open'].includes(want) ? want : 'connect';
+const info = () => { try { return JSON.parse(localStorage[KEY]) || {}; } catch { return {}; } }, set = o => localStorage[KEY] = JSON.stringify({ ...info(), ...o });
+const script = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('Google could not be reached. Check your connection and reload this page.')); document.head.append(s); });
+const say = (m, bad) => { $('m').textContent = m; $('go').disabled = !bad && $('go').disabled; };
+$('h').textContent = { connect: 'Connect Google Drive', folder: 'Choose where to sync', open: 'Open photos from Drive' }[todo];
+const about = { connect: 'Google will ask whether Photo darkroom may use the files it makes in your Drive, and the files you pick for it.', folder: 'Pick a folder. The app keeps its own "Photo darkroom" folder inside it.', open: 'Pick one or more photos. They open in the editor, and the files in your Drive are not changed.' }[todo];
+$('m').textContent = about;
+const fresh = () => info().token && info().exp > Date.now() + 12e4;
+function signIn() {
+  return new Promise((ok, no) => google.accounts.oauth2.initTokenClient({ client_id: CLIENT_ID, scope: SCOPE, prompt: '', ...(info().email && { login_hint: info().email }),
+    callback: r => { if (r.error) return no(new Error(r.error === 'access_denied' ? 'Access was not allowed, so nothing was connected.' : 'Google answered: ' + (r.error_description || r.error))); if (!google.accounts.oauth2.hasGrantedAllScopes(r, SCOPE)) return no(new Error('Google Drive access was not allowed, so nothing was connected.')); set({ token: r.access_token, exp: Date.now() + r.expires_in * 1e3 }); ok(); },
+    error_callback: e => no(new Error(e.type === 'popup_closed' ? 'The Google window was closed. Tap Continue to try again.' : e.type === 'popup_failed_to_open' ? 'The browser blocked the Google window. Allow pop-ups for this site, then tap Continue.' : 'Google sign-in did not work. Tap Continue to try again.')) }).requestAccessToken());
+}
+function pick() {
+  return new Promise((ok, no) => { const P = google.picker, dir = todo === 'folder', v = new P.DocsView(dir ? P.ViewId.FOLDERS : P.ViewId.DOCS).setIncludeFolders(true).setSelectFolderEnabled(dir); if (dir) v.setMimeTypes('application/vnd.google-apps.folder'); else v.setMode(P.DocsViewMode.GRID); v.setParent('root');
+    const b = new P.PickerBuilder().addView(v).setOAuthToken(info().token).setDeveloperKey(API_KEY).setAppId(CLIENT_ID.split('-')[0]).setOrigin(location.origin).setTitle(dir ? 'Choose a folder' : 'Choose photos').setCallback(d => { const a = d[P.Response.ACTION]; if (a === P.Action.PICKED) ok(d[P.Response.DOCUMENTS]); else if (a === P.Action.CANCEL) ok([]); else if (a === 'error') no(new Error('Google\'s file window did not open. Try again.')); });
+    if (!dir) b.enableFeature(P.Feature.MULTISELECT_ENABLED); b.build().setVisible(true); });
+}
+async function work() {
+  $('go').disabled = true; $('m').textContent = about;
+  try {
+    if (!fresh()) await signIn(); if (todo !== 'open') set({ on: true });
+    if (todo === 'connect') return location.replace('./');
+    const got = await pick(); if (!got.length) { $('go').disabled = false; return; }
+    if (todo === 'folder') { set({ move: { id: got[0].id, name: got[0].name } }); return location.replace('./'); }
+    const c = await caches.open('shared'), bad = []; let n = 0; for (const [i, f] of got.entries()) { say(`Getting ${i + 1} of ${got.length}: ${f.name}`); const r = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}?alt=media&supportsAllDrives=true`, { headers: { authorization: 'Bearer ' + info().token } }).catch(() => null); if (!r?.ok) { bad.push(f.name); continue; } await c.put(new URL('shared-' + n++, location.href), new Response(await r.blob(), { headers: { 'content-type': f.mimeType || 'application/octet-stream', 'x-name': encodeURIComponent(f.name) } })); }
+    if (bad.length) { say('These could not be opened: ' + bad.join(', ') + '.' + (n ? ' The others are ready.' : ''), true); if (n) { $('go').textContent = 'Open the others'; $('go').onclick = () => location.replace('./?shared'); } $('go').disabled = false; return; }
+    location.replace('./?shared');
+  } catch (e) { $('m').textContent = e.message; $('go').disabled = false; }
+}
+$('go').onclick = work;
+try {
+  if (!CLIENT_ID) throw new Error('Google Drive sync is not set up yet.');
+  await Promise.all([script('https://accounts.google.com/gsi/client'), todo !== 'connect' && script('https://apis.google.com/js/api.js').then(() => new Promise((ok, no) => gapi.load('picker', { callback: ok, onerror: no })))]);
+  $('go').disabled = false; if (fresh()) { $('go').textContent = todo === 'connect' ? 'Continue' : todo === 'folder' ? 'Choose a folder' : 'Choose photos'; work(); }
+} catch (e) { $('m').textContent = e.message || 'Google could not be reached. Reload this page.'; }
+</script></body></html>
