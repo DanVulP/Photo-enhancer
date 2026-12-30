@@ -16,7 +16,7 @@
   <span id="fname"></span>
   <button id="update" hidden>Update app</button>
   <button id="install" hidden>Install app</button>
-  <button id="cloud" class="ic" data-s="off" aria-label="Google Drive sync" hidden><svg viewBox="0 0 24 24"><path d="M7 18.500a4.500 4.500 0 0 1-.6-8.960A6 6 0 0 1 18 11a3.800 3.800 0 0 1-.5 7.500z"/></svg></button>
+  <button id="cloud" class="ic" data-s="off" aria-label="Sync" title="Sync your devices" hidden><svg viewBox="0 0 24 24"><path d="M7 18.500a4.500 4.500 0 0 1-.6-8.960A6 6 0 0 1 18 11a3.800 3.800 0 0 1-.5 7.500z"/></svg></button>
   <button id="undo" class="ic" aria-label="Undo" title="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 7 4 12l5 5M4.5 12H15a5 5 0 0 1 0 10h-2"/></svg></button>
   <button id="redo" class="ic" aria-label="Redo" title="Redo (Ctrl+Shift+Z)"><svg viewBox="0 0 24 24"><path d="m15 7 5 5-5 5M19.500 12H9a5 5 0 0 0 0 10h2"/></svg></button>
   <button id="cmp" class="ic" aria-pressed="false" aria-label="Compare before and after" title="Before and after (Y)"><svg viewBox="0 0 24 24"><path d="M12 3v18M4 5h5v14H4zM15 5h5v14h-5z"/></svg></button>
@@ -135,29 +135,36 @@
 <dialog id="about" aria-labelledby="aboutT">
   <h2 id="aboutT">About Photo darkroom</h2>
   <p><b id="owner"></b> All rights reserved. This covers the app's own code, design and looks.</p>
-  <p>Your photos stay on this device, unless you turn on Google Drive sync. Then they are also kept in your own Drive. The app is built with the parts below, which belong to their authors and are used under their own licenses.</p>
+  <p>Your photos stay on this device, unless you turn on sync. Then they are also kept in the cloud storage or NAS you choose. The app is built with the parts below, which belong to their authors and are used under their own licenses.</p>
   <div id="parts"></div>
   <div class="row"><button id="fullText">Show full license texts</button><button id="aboutX" class="main">Close</button></div>
   <pre id="full" hidden tabindex="0"></pre>
 </dialog>
 <dialog id="cloudBox" aria-labelledby="cloudT">
-  <h2 id="cloudT">Google Drive sync</h2>
+  <h2 id="cloudT">Sync your devices</h2>
   <div id="cloudOff">
-    <p>See the same photos, edits, LUTs and presets on your phone and your computer. They are kept in your own Google Drive and count toward its storage.</p>
-    <p>The app can only see files it made and files you pick. Nobody else gets access.</p>
-    <div class="row"><button id="cloudGo" class="main">Connect Google Drive</button><button class="cloudOpen">Open photos from Drive</button></div>
+    <p>See the same photos, edits, LUTs and presets on your phone and your computer. They are kept in storage you own, so choose the same place on each device.</p>
+    <div class="picks" id="cloudPicks"><button data-p="google">Google Drive</button><button data-p="onedrive">OneDrive</button><button data-p="dropbox">Dropbox</button><button data-p="nas">NAS or folder</button></div>
+    <div id="nasBox" hidden>
+      <div id="nasFolder"><h3>Choose a folder</h3><p>Pick a NAS folder that this device can already open, such as a network drive on your computer.</p><div class="row"><button id="nasPick">Choose folder</button></div></div>
+      <form id="nasForm"><h3>Connect by address</h3><p>For a NAS with WebDAV. It must allow this site to connect (CORS).</p>
+        <label>Folder address <input id="nasUrl" type="url" required placeholder="https://nas.example.com:5006/photos/" autocapitalize="none" autocomplete="off"></label>
+        <label>User name <input id="nasUser" required autocapitalize="none" autocomplete="username"></label><label>Password <input id="nasPass" type="password" required autocomplete="current-password"></label>
+        <p class="note">The password is stored in this browser. Use a NAS account that can only open this folder.</p><div class="row"><button id="nasGo">Connect</button></div></form>
+      <p id="nasErr" role="alert" hidden></p>
+    </div>
   </div>
   <div id="cloudOn" hidden>
     <p id="cloudSt" role="status"></p>
-    <div class="row"><button id="cloudAgain" class="main">Sign in and sync</button><button id="cloudNow" class="main">Sync now</button><button class="cloudOpen">Open photos from Drive</button><button id="cloudPick">Choose folder</button></div>
-    <p class="note"><span id="cloudWho"></span> <span id="cloudDir">Saved in <a target="_blank" rel="noopener">Photo darkroom</a><span id="cloudIn"></span>.</span> Removing a photo here also removes it from your other devices.</p>
+    <div class="row"><button id="cloudAgain" class="main">Sign in and sync</button><button id="cloudNow" class="main">Sync now</button><button id="cloudOpen">Open photos from Drive</button><button id="cloudPick">Choose folder</button></div>
+    <p class="note"><span id="cloudWho"></span> <span id="cloudDir"><a target="_blank" rel="noopener"></a><span id="cloudIn"></span></span> Removing a photo here also removes it from your other devices.</p>
     <p class="note"><button id="cloudStop" class="link">Turn off sync on this device</button></p>
   </div>
   <div class="row"><button id="cloudX">Close</button></div>
 </dialog>
 <dialog id="goneBox" aria-labelledby="goneT">
   <h2 id="goneT">Remove from all your devices?</h2>
-  <p><b id="goneN"></b> and its edits will be removed here, on your other synced devices and in Google Drive. Drive keeps the original in its trash for 30 days.</p>
+  <p><b id="goneN"></b> and its edits will be removed here and on your other synced devices. <span id="goneW"></span></p>
   <div class="row"><button id="goneGo" class="main">Remove everywhere</button><button id="goneX">Keep photo</button></div>
 </dialog>
 <input id="file" type="file" multiple hidden><input id="matchFile" type="file" accept="image/*" hidden><input id="lutFile" type="file" multiple hidden accept=".cube,.3dl,.xmp,.png,.zip">

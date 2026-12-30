@@ -1,18 +1,32 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>Photo darkroom and Google Drive</title>
+<html lang="en"><head><meta charset="utf-8"><title>Photo darkroom sync</title>
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><meta name="theme-color" content="#191919"><link rel="icon" href="icons/192.png">
 <style>body{margin:0;min-height:100dvh;background:#191919;color:#ededed;font:16px/1.5 "Instrument Sans",system-ui,sans-serif;display:grid;place-items:center}main{width:min(420px,calc(100vw - 40px))}h1{font-size:22px;line-height:1.25;margin:0 0 8px}p{color:#bdbdbd;margin:0 0 18px}button,a.b{display:block;width:100%;box-sizing:border-box;text-align:center;font:inherit;min-height:48px;line-height:48px;border:0;border-radius:8px;margin-top:10px;background:#323232;color:#ededed;text-decoration:none;cursor:pointer}#go{background:#ededed;color:#191919;font-weight:600}#go:disabled{opacity:.5}:focus-visible{outline:2px solid #6fb6ff;outline-offset:2px}[hidden]{display:none}.s{font-size:14px}a{color:#9fcdff}</style>
 </head><body><main><h1 id="h"></h1><p id="m" role="status"></p><button id="go" disabled>Continue with Google</button><a class="b" href="./">Back to the app</a><p class="s" style="margin-top:18px"><a href="privacy.html">How your data is handled</a></p></main>
 <script type="module">
-import { CLIENT_ID, API_KEY } from './js/drive-config.js';
-const $ = i => document.getElementById(i), KEY = 'dark-drive', SCOPE = 'https://www.googleapis.com/auth/drive.file', want = new URLSearchParams(location.search).get('do'), todo = ['folder', 'open'].includes(want) ? want : 'connect';
+import { CLIENT_ID, API_KEY, DROPBOX_KEY, MICROSOFT_ID } from './js/drive-config.js';
+const $ = i => document.getElementById(i), KEY = 'dark-drive', SCOPE = 'https://www.googleapis.com/auth/drive.file', Q = new URLSearchParams(location.search), want = Q.get('do'), todo = ['folder', 'open'].includes(want) ? want : 'connect';
 const info = () => { try { return JSON.parse(localStorage[KEY]) || {}; } catch { return {}; } }, set = o => localStorage[KEY] = JSON.stringify({ ...info(), ...o });
 const script = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('Google could not be reached. Check your connection and reload this page.')); document.head.append(s); });
 const say = (m, bad) => { $('m').textContent = m; $('go').disabled = !bad && $('go').disabled; };
+// Dropbox and OneDrive: this page sends the person to the service, which sends them back here with a code
+const SELF = location.origin + location.pathname, b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, ''), OTHER = {
+  dropbox: { name: 'Dropbox', id: DROPBOX_KEY, page: 'https://www.dropbox.com/oauth2/authorize', token: 'https://api.dropboxapi.com/oauth2/token', more: {}, about: 'Dropbox will ask whether Photo darkroom may use its own folder. It cannot see anything else in your Dropbox.' },
+  onedrive: { name: 'OneDrive', id: MICROSOFT_ID, page: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize', token: 'https://login.microsoftonline.com/common/oauth2/v2.0/token', more: { scope: 'openid profile email offline_access Files.ReadWrite.AppFolder' }, about: 'Microsoft will ask whether Photo darkroom may use its own folder. It cannot see anything else in your OneDrive.' } };
+async function other() {
+  const back = JSON.parse(localStorage['dark-sign-in'] || 'null'), returned = Q.has('state'), p = returned ? back?.p : Q.get('with'), o = OTHER[p]; if (!o) throw new Error('This sign-in has ended. Go back to the app and start again.'); if (!o.id) throw new Error(o.name + ' sync is not set up yet.');
+  $('h').textContent = 'Connect ' + o.name; $('m').textContent = o.about; $('go').textContent = 'Continue with ' + o.name;
+  $('go').onclick = async () => { const verifier = b64(crypto.getRandomValues(new Uint8Array(48))), state = b64(crypto.getRandomValues(new Uint8Array(16))); localStorage['dark-sign-in'] = JSON.stringify({ p, verifier, state }); const hint = info().p === p && info().email; location.href = o.page + '?' + new URLSearchParams({ client_id: o.id, response_type: 'code', redirect_uri: SELF, state, code_challenge: b64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))), code_challenge_method: 'S256', ...o.more, ...(p === 'onedrive' && hint && { login_hint: hint }) }); };
+  $('go').disabled = false; if (!returned) { if (info().p === p) $('go').click(); return; }
+  history.replaceState(null, '', SELF + '?with=' + p); localStorage.removeItem('dark-sign-in'); if (Q.get('state') !== back.state) throw new Error('This sign-in did not match. Tap Continue to try again.'); if (!Q.get('code')) throw new Error(Q.get('error') === 'access_denied' ? 'Access was not allowed, so nothing was connected.' : `${o.name} answered: ${Q.get('error_description') || Q.get('error') || 'no code'}`);
+  $('go').disabled = true; $('m').textContent = 'Connecting.'; const r = await fetch(o.token, { method: 'POST', body: new URLSearchParams({ client_id: o.id, grant_type: 'authorization_code', code: Q.get('code'), redirect_uri: SELF, code_verifier: back.verifier }) }).catch(() => null), t = await r?.json().catch(() => null); if (!t?.access_token) { $('go').disabled = false; throw new Error(`${o.name} did not finish the sign-in. Tap Continue to try again.`); }
+  let email; try { const c = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(t.id_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)))); email = c.email || c.preferred_username; } catch {}
+  if (info().p !== p) localStorage.removeItem(KEY); set({ on: true, p, token: t.access_token, exp: Date.now() + t.expires_in * 1e3, email, ...(t.refresh_token && p === 'onedrive' && { refresh: t.refresh_token, rexp: Date.now() + 864e5 }) }); location.replace('./');
+}
 $('h').textContent = { connect: 'Connect Google Drive', folder: 'Choose where to sync', open: 'Open photos from Drive' }[todo];
 const about = { connect: 'Google will ask whether Photo darkroom may use the files it makes in your Drive, and the files you pick for it.', folder: 'Pick a folder. The app keeps its own "Photo darkroom" folder inside it.', open: 'Pick one or more photos. They open in the editor, and the files in your Drive are not changed.' }[todo];
 $('m').textContent = about;
-const fresh = () => info().token && info().exp > Date.now() + 12e4;
+const fresh = () => (info().p || 'google') === 'google' && info().token && info().exp > Date.now() + 12e4;
 function signIn() {
   return new Promise((ok, no) => google.accounts.oauth2.initTokenClient({ client_id: CLIENT_ID, scope: SCOPE, prompt: '', ...(info().email && { login_hint: info().email }),
     callback: r => { if (r.error) return no(new Error(r.error === 'access_denied' ? 'Access was not allowed, so nothing was connected.' : 'Google answered: ' + (r.error_description || r.error))); if (!google.accounts.oauth2.hasGrantedAllScopes(r, SCOPE)) return no(new Error('Google Drive access was not allowed, so nothing was connected.')); set({ token: r.access_token, exp: Date.now() + r.expires_in * 1e3 }); ok(); },
@@ -26,7 +40,7 @@ function pick() {
 async function work() {
   $('go').disabled = true; $('m').textContent = about;
   try {
-    if (!fresh()) await signIn(); if (todo !== 'open') set({ on: true });
+    if (!fresh()) await signIn(); if (todo !== 'open') { if (info().p && info().p !== 'google') { const { token, exp } = info(); localStorage.removeItem(KEY); set({ token, exp }); } set({ on: true, p: 'google', email: undefined }); }
     if (todo === 'connect') return location.replace('./');
     const got = await pick(); if (!got.length) { $('go').disabled = false; return; }
     if (todo === 'folder') { set({ move: { id: got[0].id, name: got[0].name } }); return location.replace('./'); }
@@ -36,7 +50,8 @@ async function work() {
   } catch (e) { $('m').textContent = e.message; $('go').disabled = false; }
 }
 $('go').onclick = work;
-try {
+if (Q.has('state') || OTHER[Q.get('with')]) other().catch(e => { $('m').textContent = e.message; });
+else try {
   if (!CLIENT_ID) throw new Error('Google Drive sync is not set up yet.');
   await Promise.all([script('https://accounts.google.com/gsi/client'), todo !== 'connect' && script('https://apis.google.com/js/api.js').then(() => new Promise((ok, no) => gapi.load('picker', { callback: ok, onerror: no })))]);
   $('go').disabled = false; if (fresh()) { $('go').textContent = todo === 'connect' ? 'Continue' : todo === 'folder' ? 'Choose a folder' : 'Choose photos'; work(); }
