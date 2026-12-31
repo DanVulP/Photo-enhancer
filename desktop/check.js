@@ -10,7 +10,10 @@ const say = m => console.log(`::notice::${m}`);
   await w.evaluate(async () => { const r = await (await fetch('sample.jpg')).blob(); await self.__dark.openFiles([new File([r], 'test.jpg', { type: 'image/jpeg' })]); }); await w.waitForTimeout(3000);
   await w.evaluate(() => document.getElementById('find').click()); await w.waitForTimeout(1500); await w.waitForFunction(() => document.getElementById('busy').hidden, null, { timeout: 120000 });
   say('people: ' + await w.$eval('#toast', e => e.textContent));
-  await w.click('button:text-is("Export")'); await w.click('#save'); await w.waitForTimeout(8000);
+  await (await b.newBrowserCDPSession()).send('Browser.setDownloadBehavior', { behavior: 'default' }); // Playwright otherwise takes downloads for itself
+  await w.click('button:text-is("Export")'); await w.click('#save');
+  for (let i = 0; i < 20 && !(fs.existsSync(pics) && fs.readdirSync(pics).some(f => f.endsWith('.jpg'))); i++) await w.waitForTimeout(1000);
+  if (!fs.readdirSync(pics).some(f => f.endsWith('.jpg'))) throw new Error('The photo was not saved. Message: ' + await w.$eval('#toast', e => e.textContent));
   say('saved: ' + fs.readdirSync(pics).map(f => f + ' ' + fs.statSync(path.join(pics, f)).size).join(', '));
   if (process.argv[3]) { await w.waitForSelector('#update:not([hidden])', { timeout: 90000 }); await Promise.all([w.waitForEvent('load'), w.click('#update')]); await w.waitForFunction(() => self.__dark); say('updated from GitHub, masks file: ' + await w.evaluate(() => fetch('js/masks.js').then(r => r.status))); }
   await b.close().catch(() => {}); p.kill(); process.exit(0);
