@@ -62,10 +62,14 @@ const ENC = {
     if (al) o.set(d, at); else for (let i = 0, k = at; i < d.length; i += 4) { o[k++] = d[i]; o[k++] = d[i + 1]; o[k++] = d[i + 2]; } return o;
   },
 };
-const J2 = { effort: 3, quality: 75, progressive: false, epf: -1, lossyPalette: false, decodingSpeedTier: 0, photonNoiseIso: 0, lossyModular: false, lossless: false };
+// Our own small build of libjxl, which goes through the photo in pieces. Encoders that take it whole need over 1 GB for a phone photo.
+async function jxl(d, w, h, q, lossless, space) {
+  const m = await wasm('jxl/jxl_enc'), p = m._malloc(d.length); if (!p) throw new RangeError('out of memory'); m.HEAPU8.set(d, p);
+  try { const n = m._encode(p, w, h, q, lossless ? 1 : 0, lossless ? 2 : 3, space === 'p3' ? 1 : 0) >>> 0, o = m._result() >>> 0; if (!n) throw new RangeError('out of memory'); return m.HEAPU8.slice(o, o + n); } finally { m._done(); m._free(p); }
+}
 Object.assign(ENC, {
-  async jxl(d, w, h, q) { return (await wasm('jxl/jxl_enc')).encode(d, w, h, { ...J2, quality: q }); },
-  async jxll(d, w, h) { return (await wasm('jxl/jxl_enc')).encode(d, w, h, { ...J2, quality: 100, lossless: true }); },
+  jxl: (d, w, h, q, space) => jxl(d, w, h, q, false, space),
+  jxll: (d, w, h, q, space) => jxl(d, w, h, 100, true, space),
   async gif(d, w, h) { // 256 colours, with dithering so skies stay smooth
     const { GIFEncoder, quantize } = await import(V + 'gifenc.mjs'), f = flat(d), st = Math.max(1, Math.floor(Math.sqrt(w * h / 4e5))), smp = []; for (let y = 0; y < h; y += st) for (let x = 0; x < w; x += st) { const i = (y * w + x) * 4; smp.push(f[i], f[i + 1], f[i + 2], 255); }
     const pal = quantize(new Uint8Array(smp), 256), memo = new Int16Array(32768).fill(-1), out = new Uint8Array(w * h); let er = new Float32Array((w + 2) * 3), nx = new Float32Array((w + 2) * 3); const c8 = v => v < 0 ? 0 : v > 255 ? 255 : v;
@@ -88,7 +92,9 @@ Object.assign(ENC, {
   async psd(d, w, h) { const im = { width: w, height: h, data: d }; return new Uint8Array((await psd()).writePsd({ width: w, height: h, imageData: im, children: [{ name: 'Photo', imageData: im }] }, { generateThumbnail: false })); },
 });
 async function shrink(d, w, h, k) { const a = new OffscreenCanvas(w, h); a.getContext('2d').putImageData(new ImageData(d, w, h), 0, 0); const W = Math.max(1, Math.round(w * k)), H = Math.max(1, Math.round(h * k)), b = new OffscreenCanvas(W, H), x = b.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(a, 0, 0, W, H); return { d: x.getImageData(0, 0, W, H).data, w: W, h: H }; }
-async function encode(m) { const r = await pack(m); if (m.space && r.bytes) r.bytes = await tag(r.bytes, m.fmt, m.space, r.w, r.h); return r; }
+// An encoder keeps the memory it grew to, so it is let go after each file
+const letGo = () => { for (const k in cache) if (/_enc$/.test(k)) delete cache[k]; };
+async function encode(m) { let r; if (m.maxBytes && m.space) m.maxBytes = Math.max(5e3, m.maxBytes - icc(m.space).length - 64); try { r = await pack(m); } finally { letGo(); } if (m.space && r.bytes) r.bytes = await tag(r.bytes, m.fmt, m.space, r.w, r.h); return r; }
 async function pack({ data, w, h, fmt, q, maxBytes, fixed, space }) {
   let d = fmt === 'jpeg' ? flat(data) : data;
   if (!maxBytes || !['jpeg', 'webp', 'avif', 'jxl', 'pdf'].includes(fmt)) { const o = await ENC[fmt](d, w, h, q, space); if (!o) throw new Error('The photo could not be saved in this format.'); return { bytes: new Uint8Array(o), w, h, q }; }
@@ -105,5 +111,5 @@ async function pack({ data, w, h, fmt, q, maxBytes, fixed, space }) {
 let tail = Promise.resolve();
 self.onmessage = ({ data: m }) => { tail = tail.then(async () => {
   try { const r = m.op === 'decode' ? await DEC[m.kind](m.buf) : m.op === 'convert' ? { width: m.width, height: m.height, data: m.data } : await encode(m); if (m.prof) convert(r.data, m.prof, m.to); const t = (r.data || r.bytes).buffer; self.postMessage({ id: m.id, r }, t instanceof ArrayBuffer ? [t] : []); }
-  catch (e) { self.postMessage({ id: m.id, err: String(e?.message || e) }); }
+  catch (e) { const s = String(e?.message || e), full = e instanceof WebAssembly.RuntimeError || e instanceof RangeError || /abort|memory|allocat|unreachable/i.test(s); self.postMessage({ id: m.id, err: full && m.op === 'encode' ? 'This device ran out of memory while saving this format. Close other apps and try again, choose a smaller photo size, or use PNG or JPEG, which need less.' : full ? 'This device ran out of memory while opening this photo. Close other apps and try again.' : s }); }
 }); };

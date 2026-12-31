@@ -61,7 +61,7 @@ export function icc(k) {
 }
 const crc = b => { let c = -1; for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = c >>> 1 ^ (c & 1 ? 0xedb88320 : 0); } return ~c >>> 0; };
 // Kinds of file that can carry each color space
-export const CARRY = { adobe: ['jpeg', 'webp', 'pdf', 'tiff', 'png', 'psd', 'webpl'], p3: ['jpeg', 'webp', 'pdf', 'tiff', 'png', 'psd', 'webpl', 'avif'] };
+export const CARRY = { adobe: ['jpeg', 'webp', 'pdf', 'tiff', 'png', 'psd', 'webpl'], p3: ['jpeg', 'webp', 'pdf', 'tiff', 'png', 'psd', 'webpl', 'avif', 'jxl', 'jxll'] };
 // Puts the profile into a finished file. TIFF and PDF are written with it from the start.
 export async function tag(b, f, k, w, h) {
   const p = icc(k), v = new DataView(b.buffer, b.byteOffset, b.length);
