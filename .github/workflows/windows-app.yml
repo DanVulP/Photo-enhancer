@@ -1,0 +1,25 @@
+# Builds the Windows installer, installs it on real Windows, and tries the app. Publishes nothing.
+name: Windows app
+on:
+  push:
+    branches: ['claude/**']
+    paths: ['desktop/**', '.github/workflows/windows-app.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy: { fail-fast: false, matrix: { from: [current, older] } }
+    defaults: { run: { shell: bash, working-directory: desktop } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci && npm i --no-save playwright-core
+      # "older" starts from an earlier version of the editor, to see that it updates itself
+      - run: python prepare.py .. ${{ matrix.from == 'older' && '221fa0e' || 'origin/main' }}
+      - run: npm run dist
+      - run: ./dist/Photo-darkroom-Setup-1.0.0.exe //S && ls "$LOCALAPPDATA/Programs/photo-darkroom"
+      - run: node check.js "$LOCALAPPDATA/Programs/photo-darkroom/Photo darkroom.exe" ${{ matrix.from == 'older' && 'update' || '' }}
