@@ -55,12 +55,23 @@ function read(cx, W, H, x, y, tw, th) {
 }
 // Corners of the tiles, row by row
 const grid = (W, H, by, ramp, size) => { const xs = [], ys = []; for (const [L, q] of [[W, xs], [H, ys]]) for (let p = 0; p === 0 || p + ramp < L; p += by) q.push(p); return ys.flatMap(y => xs.map(x => ({ x, y, ...size(x, y) }))); };
+// The Denoise model invents bright patterns where a photo is almost black. Tiles with such parts are shown to it lighter,
+// and its answer is turned back with the opposite curve. All other tiles are left exactly as they are.
+const LIFT = new Uint8Array(256), DROP = new Uint8Array(256);
+{ const f = v => { const t = v / 255; return 40 + 215 * (.7 * t + .3 * (1 - (1 - t) ** 3)); }; for (let v = 0; v < 256; v++) LIFT[v] = Math.round(f(v)); for (let q = 0, v = 0; q < 256; q++) { while (v < 255 && f(v + 1) <= q) v++; const a = f(v), b = f(v + 1); DROP[q] = clamp(Math.round(v + (q - a) / (b - a)), 0, 255); } }
+const curve = (d, k) => { for (let i = 0; i < d.length; i += 4) { d[i] = k[d[i]]; d[i + 1] = k[d[i + 1]]; d[i + 2] = k[d[i + 2]]; } };
+const black = (d, w, h) => { const B = 32; for (let y = 0; y + B <= h; y += B) for (let x = 0; x + B <= w; x += B) { let s = 0; for (let j = y; j < y + B; j++) for (let i = x, q = (j * w + x) * 4; i < x + B; i++, q += 4) s += d[q] * .2126 + d[q + 1] * .7152 + d[q + 2] * .0722; if (s < 24 * B * B) return true; } return false; };
+// Drawing a see-through tile rounds dark colors down, which shows as faint lines once the photo is brightened. So these are mixed by hand.
+function seam(ox, o, n, x, y, x1, y1, edge, mix, cs) {
+  const im = ox.getImageData(x, y, x1 - x, y1 - y, cs), d = im.data; for (let j = 0, p = 0; j < im.height; j++) for (let i = 0; i < im.width; i++, p += 4) { const q = ((j + edge) * n + i + edge) * 4, a = d[p + 3] ? mix(j + edge, i + edge) : 1; for (let c = 0; c < 3; c++) d[p + c] = Math.round(d[p + c] + (o[q + c] - d[p + c]) * a); d[p + 3] = 255; }
+  ox.putImageData(im, x, y);
+}
 async function run(m) {
   stop = false; if (m.kind === 'deblur') return deblur(m); const { kind, bmp, W2, H2, quality, wide } = m, cs = { colorSpace: wide ? 'display-p3' : 'srgb' }, { size: n, up } = KIND[kind], W = bmp.width, H = bmp.height, a = new OffscreenCanvas(W, H), cx = a.getContext('2d', { willReadFrequently: true, ...cs }); cx.drawImage(bmp, 0, 0); bmp.close();
   const out = new OffscreenCanvas(W2, H2), ox = out.getContext('2d', cs), tile = new OffscreenCanvas(n * up, n * up), tx = tile.getContext('2d', cs), edge = up === 1 ? 16 : 12, ramp = up === 1 ? 32 : 8, E = edge * up, R = ramp * up, fx = W2 / W, fy = H2 / H, c = n - edge; ox.imageSmoothingQuality = 'high';
   const tiles = grid(W, H, n - 2 * edge - ramp, ramp, (x, y) => up === 1 ? { w: n, h: n } : { w: Math.min(n, W - x + 2 * edge), h: Math.min(n, H - y + 2 * edge) }), al = (q, first) => first ? 1 : q < E ? 0 : Math.min(1, (q - E + .5) / R);
-  const ok = await share(kind, tiles, t => read(cx, W, H, t.x - edge, t.y - edge, t.w, t.h), ({ x, y, w, h }, r) => {
-    const o = new Uint8ClampedArray(r), tw = w * up, th = h * up; if (x || y) for (let j = 0; j < th; j++) { const ay = al(j, !y), to = ay < 1 ? tw : x ? E + R : 0; for (let k = 0; k < to; k++) o[(j * tw + k) * 4 + 3] = ay * al(k, !x) * 255; }
+  const ok = await share(kind, tiles, t => { const b = read(cx, W, H, t.x - edge, t.y - edge, t.w, t.h), d = new Uint8Array(b); if (kind === 'denoise' && (t.dark = black(d, t.w, t.h))) curve(d, LIFT); return b; }, ({ x, y, w, h, dark }, r) => {
+    const o = new Uint8ClampedArray(r); if (dark) { curve(o, DROP); if (fx === 1 && fy === 1) return seam(ox, o, w, x, y, Math.min(W, x - edge + c), Math.min(H, y - edge + n - edge), edge, (j, k) => al(j, !y) * al(k, !x), cs); } const tw = w * up, th = h * up; if (x || y) for (let j = 0; j < th; j++) { const ay = al(j, !y), to = ay < 1 ? tw : x ? E + R : 0; for (let k = 0; k < to; k++) o[(j * tw + k) * 4 + 3] = ay * al(k, !x) * 255; }
     tx.putImageData(new ImageData(o, tw, th, cs), 0, 0); ox.save(); ox.beginPath(); const l = x ? Math.floor(x * fx) : 0, t = y ? Math.floor(y * fy) : 0; ox.rect(l, t, Math.ceil((x - edge + c) * fx) - l, Math.ceil((y - edge + c) * fy) - t); ox.clip(); ox.drawImage(tile, 0, 0, tw, th, (x - edge) * fx, (y - edge) * fy, w * fx, h * fy); ox.restore();
   }); if (!ok) return { stopped: true };
   const blob = await out.convertToBlob({ type: 'image/jpeg', quality }); return up === 1 ? { blob, bmp: out.transferToImageBitmap() } : { blob };
