@@ -1,11 +1,12 @@
 // Opens a picture file by what is inside it, not by its name.
-import { profileOf, isWide, isSrgb, exifSpace } from './color.js';
+import { profileOf, isWide, isSrgb } from './color.js';
 import { canWide, sheet } from './wide.js';
+import { deepen, plain8, less } from './deep.js';
 const w = new Worker(new URL('./codec-worker.js', import.meta.url), { type: 'module' }), wait = new Map(); let n = 0;
 w.onmessage = ({ data: d }) => { const p = wait.get(d.id); wait.delete(d.id); d.err ? p[1](new Error(d.err)) : p[0](d.r); };
 w.onerror = e => { for (const p of wait.values()) p[1](new Error('The file converter could not start.')); wait.clear(); };
 const call = (m, t) => new Promise((ok, no) => { m.id = n++; wait.set(m.id, [ok, no]); w.postMessage(m, t || []); });
-export const encode = m => call({ op: 'encode', ...m }, [m.data.buffer]);
+export const encode = m => call({ op: 'encode', ...m }, [m.data.buffer, ...(m.alpha ? [m.alpha.buffer] : [])]);
 export const RAW = 'dng,cr2,cr3,crw,nef,nrw,arw,srf,sr2,raf,orf,rw2,rwl,pef,srw,x3f,3fr,fff,iiq,mrw,mos,kdc,dcr,erf,mef,raw';
 export const ACCEPT = 'image/*,.heic,.heif,.hif,.avif,.jxl,.tif,.tiff,.psd,.psb,.tga,.qoi,.ppm,.pgm,.pbm,.pnm,.bmp,.ico,.svg,' + RAW.split(',').map(x => '.' + x).join(',');
 const rawSet = new Set(RAW.split(','));
@@ -31,9 +32,14 @@ async function raw(blob, max, note) { const wide = canWide();
   const { default: LibRaw } = await import('../vendor/raw/index.js'), r = new LibRaw(); let c = null, th = null;
   const lim = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('The camera file took too long.')), ms))]);
   try {
-    await lim(r.open(new Uint8Array(await blob.arrayBuffer()), { useCameraWb: true, outputColor: wide ? 7 : 1, outputBps: 8, userQual: 3, highlight: 2 }), 60000);
-    try { const d = await lim(r.imageData(), 120000), W = d.width, H = d.height, s = d.data, ch = d.colors || Math.round(s.length / (W * H)), o = new Uint8ClampedArray(W * H * 4), sh = d.bits === 16 ? 8 : 0; for (let i = 0, k = 0, n = W * H; i < n; i++) { const p = i * ch; o[k++] = s[p] >> sh; o[k++] = s[p + (ch > 2 ? 1 : 0)] >> sh; o[k++] = s[p + (ch > 2 ? 2 : 0)] >> sh; o[k++] = 255; } c = fromRgba({ width: W, height: H, data: o }, max, wide); }
+    await lim(r.open(new Uint8Array(await blob.arrayBuffer()), { useCameraWb: true, outputColor: wide ? 7 : 1, userQual: 3, highlight: 2, ...(max.deep ? { outputBps: 16, noAutoBright: true, gamm: [1, 1, 0, 0, 0, 0] } : { outputBps: 8 }) }), 60000);
+    try {
+      const d = await lim(r.imageData(), 120000), W = d.width, H = d.height, s = d.data, ch = d.colors || Math.round(s.length / (W * H)); let q = d.bits === 16 ? max.deep && deepen(s, W, H, ch) : null;
+      if (q) { const k = Math.min(1, max.edge / Math.max(W, H), Math.sqrt(max.px / (W * H))); if (k < 1) q = less(q, Math.max(1, Math.round(W * k)), Math.max(1, Math.round(H * k))); c = fromRgba({ width: q.w, height: q.h, data: plain8(q) }, max, wide); c.deep = q; if (k < 1) c.reduced = [W, H]; }
+      else { const o = new Uint8ClampedArray(W * H * 4), sh = d.bits === 16 ? 8 : 0; for (let i = 0, k = 0, n = W * H; i < n; i++) { const p = i * ch; o[k++] = s[p] >> sh; o[k++] = s[p + (ch > 2 ? 1 : 0)] >> sh; o[k++] = s[p + (ch > 2 ? 2 : 0)] >> sh; o[k++] = 255; } c = fromRgba({ width: W, height: H, data: o }, max, wide); }
+    }
     catch (e) { th = await r.thumbnailData(); if (!th?.data?.length) throw e; c = await native(new Blob([th.data]), max); note('This camera\'s raw data is not supported, so its built-in preview was opened instead.'); }
+    try { c.camera = await lim(r.metadata(), 5000); } catch {}
   } finally { r.dispose(); }
   return c;
 }
@@ -46,10 +52,4 @@ export async function open(blob, name, max, note = () => {}) {
   if (k === 'native' || k === 'heic' || k === 'avif') { try { return mark(await native(blob, max, prof, wide)); } catch (e) { if (k === 'native') throw new Error('This file is damaged, or is not a picture format the editor knows.'); } }
   return mark(await dec(k));
 }
-// Camera details (EXIF) copied from one JPEG to another, with rotation cleared because it is already applied
-export async function exifOf(blob, space = 'srgb') {
-  const b = new Uint8Array(await blob.slice(0, 262144).arrayBuffer()); if (b[0] !== 0xff || b[1] !== 0xd8) return null; let p = 2;
-  while (p < b.length - 4 && b[p] === 0xff && b[p + 1] !== 0xda) { const len = b[p + 2] << 8 | b[p + 3]; if (b[p + 1] === 0xe1 && String.fromCharCode(...b.slice(p + 4, p + 8)) === 'Exif') { const s = b.slice(p, p + 2 + len); if (s.length < len + 2) return null; const v = new DataView(s.buffer), t = 10, le = s[t] === 73; try { const d = t + v.getUint32(t + 4, le), c = v.getUint16(d, le); for (let i = 0; i < c; i++) if (v.getUint16(d + 2 + i * 12, le) === 0x112) v.setUint16(d + 10 + i * 12, 1, le); } catch { return null; } return exifSpace(s, space); } p += 2 + len; }
-  return null;
-}
-export const withExif = (jpg, ex) => { if (!ex) return jpg; const o = new Uint8Array(jpg.length + ex.length); o.set(jpg.subarray(0, 2)); o.set(ex, 2); o.set(jpg.subarray(2), 2 + ex.length); return o; };
+export { find as details, known, block, HOLDS, add as addDetails } from './exif.js';

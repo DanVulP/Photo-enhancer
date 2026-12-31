@@ -72,5 +72,3 @@ export async function tag(b, f, k, w, h) {
   if (f === 'avif' && k === 'p3') { let hit = 0; for (let q = 16; q < Math.min(b.length - 16, 4e3); q++) if (String.fromCharCode(...b.subarray(q, q + 8)) === 'colrnclx') { v.setUint16(q + 8, 12); v.setUint16(q + 10, 13); hit = 1; } if (!hit) throw new Error('AVIF could not be saved in Display P3.'); }
   return b;
 }
-// Notes the color space in camera details copied from the original
-export function exifSpace(s, k) { try { const b = s.subarray(10), v = new DataView(b.buffer, b.byteOffset, b.length), le = b[0] === 73, a = dir(v, 0, v.getUint32(4, le), le)[0x8769], e = dir(v, 0, v.getUint32(a.at, le), le); if (e[0xa001]) v.setUint16(e[0xa001].at, k === 'srgb' ? 1 : 65535, le); const i = e[0xa005] && dir(v, 0, v.getUint32(e[0xa005].at, le), le)[1]; if (i) b.set(enc(k === 'adobe' ? 'R03' : 'R98'), i.at); } catch {} return s; }

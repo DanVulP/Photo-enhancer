@@ -1,5 +1,6 @@
 // Decodes formats the browser cannot open, and encodes exports, away from the page's main thread.
 import { convert, tag, icc } from './color.js';
+import { add, dirs, chunk } from './exif.js';
 const V = new URL('../vendor/', import.meta.url).href, cache = {};
 const script = n => cache[n] ||= import(V + n);
 const wasm = (n, f) => cache[n] ||= import(V + n + '.js').then(m => m.default({ noInitialRun: true, locateFile: p => V + n.split('/')[0] + '/' + (f || p) }));
@@ -51,15 +52,22 @@ const ENC = {
   async webp(d, w, h, q) { return (await wasm('webp/webp_enc')).encode(d, w, h, { ...WEBP, quality: q }); },
   async webpl(d, w, h) { return (await wasm('webp/webp_enc')).encode(d, w, h, { ...WEBP, lossless: 1, quality: 60, exact: 1 }); },
   async avif(d, w, h, q) { return (await wasm('avif/avif_enc')).encode(d, w, h, { ...AVIF, quality: q }); },
-  async png(d, w, h) { const c = new OffscreenCanvas(w, h); c.getContext('2d').putImageData(new ImageData(d, w, h), 0, 0); return new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer()); },
-  async tiff(d, w, h, q, space) { // baseline, uncompressed
-    let al = false; for (let i = 3; i < d.length; i += 4) if (d[i] < 255) { al = true; break; } const s = al ? 4 : 3, n = w * h * s, prof = space ? icc(space) : null, at = 212, o = new Uint8Array(at + n + (n & 1) + (prof?.length || 0)), v = new DataView(o.buffer);
-    const tags = [[256, 4, 1, w], [257, 4, 1, h], [258, 3, s, 196], [259, 3, 1, 1], [262, 3, 1, 2], [273, 4, 1, at], [277, 3, 1, s], [278, 4, 1, h], [279, 4, 1, n], [282, 5, 1, 168], [283, 5, 1, 176 - 8], [296, 3, 1, 2]]; if (al) tags.push([338, 3, 1, 2]); if (prof) { tags.push([34675, 7, prof.length, at + n + (n & 1)]); o.set(prof, at + n + (n & 1)); }
-    o.set([73, 73, 42, 0, 8, 0, 0, 0]); v.setUint16(8, tags.length, true); tags.forEach((t, i) => { const p = 10 + i * 12; v.setUint16(p, t[0], true); v.setUint16(p + 2, t[1], true); v.setUint32(p + 4, t[2], true); t[1] === 3 && t[2] === 1 ? v.setUint16(p + 8, t[3], true) : v.setUint32(p + 8, t[3], true); });
-    // tag table ends at 182 with 14 tags, so the shared values sit after it
-    const base = 184; v.setUint32(base, 300, true); v.setUint32(base + 4, 1, true); for (let i = 0; i < s; i++) v.setUint16(196 + i * 2, 8, true);
-    tags.forEach((t, i) => { if (t[0] === 282 || t[0] === 283) v.setUint32(10 + i * 12 + 8, base, true); });
-    if (al) o.set(d, at); else for (let i = 0, k = at; i < d.length; i += 4) { o[k++] = d[i]; o[k++] = d[i + 1]; o[k++] = d[i + 2]; } return o;
+  async png(d, w, h, q, space, { alpha } = {}) { if (d instanceof Uint16Array) return ENC.png16(d, w, h, alpha); const c = new OffscreenCanvas(w, h); c.getContext('2d').putImageData(new ImageData(d, w, h), 0, 0); return new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer()); },
+  async tiff(d, w, h, q, space, { alpha, tags } = {}) { // baseline, uncompressed, 8 or 16 bits per color
+    const deep = d instanceof Uint16Array; let al = !!alpha; if (!deep) for (let i = 3; i < d.length; i += 4) if (d[i] < 255) { al = true; break; }
+    const s = al ? 4 : 3, n = w * h * s * (deep ? 2 : 1), u16 = (...v) => new Uint8Array(new Uint16Array(v).buffer), u32 = (...v) => new Uint8Array(new Uint32Array(v).buffer), e = (t, ty, c, b) => ({ t, ty, n: c, b }), prof = space ? icc(space) : null, at = 8 + n + (n & 1);
+    const own = [e(256, 4, 1, u32(w)), e(257, 4, 1, u32(h)), e(258, 3, s, u16(...Array(s).fill(deep ? 16 : 8))), e(259, 3, 1, u16(1)), e(262, 3, 1, u16(2)), e(273, 4, 1, u32(8)), e(274, 3, 1, u16(1)), e(277, 3, 1, u16(s)), e(278, 4, 1, u32(h)), e(279, 4, 1, u32(n)), e(282, 5, 1, u32(300, 1)), e(283, 5, 1, u32(300, 1)), e(296, 3, 1, u16(2))]; if (al) own.push(e(338, 3, 1, u16(2))); if (prof) own.push(e(34675, 7, prof.length, prof));
+    const end = dirs(tags, at, own, { space: space || 'srgb', w, h }), o = new Uint8Array(at + end.length); o.set([73, 73, 42, 0]); o.set(u32(at), 4); o.set(end, at);
+    if (deep) { const p = new Uint16Array(o.buffer, 8, w * h * s); if (al) for (let i = 0, k = 0, j = 0; j < w * h; j++) { p[k++] = d[i++]; p[k++] = d[i++]; p[k++] = d[i++]; p[k++] = alpha[j]; } else p.set(d); }
+    else if (al) o.set(d, 8); else for (let i = 0, k = 8; i < d.length; i += 4) { o[k++] = d[i]; o[k++] = d[i + 1]; o[k++] = d[i + 2]; } return o;
+  },
+  async png16(d, w, h, alpha) {
+    const c = alpha ? 4 : 3, bpp = c * 2, R = w * bpp, z = new CompressionStream('deflate'), wr = z.writable.getWriter(), out = new Response(z.readable).arrayBuffer(); let up = new Uint8Array(R);
+    const rows = Math.max(1, Math.floor(4e6 / R)); for (let y = 0; y < h; y += rows) { const e = Math.min(h, y + rows), b = new Uint8Array((e - y) * (R + 1)); let k = 0;
+      for (let j = y; j < e; j++) { const cur = new Uint8Array(R); for (let x = 0, p = 0, i = j * w * 3, a = j * w; x < w; x++) { for (let q = 0; q < 3; q++) { const v = d[i++]; cur[p++] = v >> 8; cur[p++] = v; } if (alpha) { const v = alpha[a + x]; cur[p++] = v >> 8; cur[p++] = v; } }
+        b[k++] = 4; for (let i = 0; i < R; i++) { const A = i < bpp ? 0 : cur[i - bpp], B = up[i], C = i < bpp ? 0 : up[i - bpp], pa = Math.abs(B - C), pb = Math.abs(A - C), pc = Math.abs(A + B - 2 * C); b[k++] = cur[i] - (pa <= pb && pa <= pc ? A : pb <= pc ? B : C); } up = cur; }
+      await wr.write(b); }
+    await wr.close(); const head = new Uint8Array(13), v = new DataView(head.buffer); v.setUint32(0, w); v.setUint32(4, h); head[8] = 16; head[9] = alpha ? 6 : 2; const parts = [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), ...chunk('IHDR', head), ...chunk('IDAT', new Uint8Array(await out)), ...chunk('IEND', new Uint8Array())], o = new Uint8Array(parts.reduce((s, x) => s + x.length, 0)); let p = 0; for (const x of parts) { o.set(x, p); p += x.length; } return o;
   },
 };
 // Our own small build of libjxl, which goes through the photo in pieces. Encoders that take it whole need over 1 GB for a phone photo.
@@ -94,10 +102,10 @@ Object.assign(ENC, {
 async function shrink(d, w, h, k) { const a = new OffscreenCanvas(w, h); a.getContext('2d').putImageData(new ImageData(d, w, h), 0, 0); const W = Math.max(1, Math.round(w * k)), H = Math.max(1, Math.round(h * k)), b = new OffscreenCanvas(W, H), x = b.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(a, 0, 0, W, H); return { d: x.getImageData(0, 0, W, H).data, w: W, h: H }; }
 // An encoder keeps the memory it grew to, so it is let go after each file
 const letGo = () => { for (const k in cache) if (/_enc$/.test(k)) delete cache[k]; };
-async function encode(m) { let r; if (m.maxBytes && m.space) m.maxBytes = Math.max(5e3, m.maxBytes - icc(m.space).length - 64); try { r = await pack(m); } finally { letGo(); } if (m.space && r.bytes) r.bytes = await tag(r.bytes, m.fmt, m.space, r.w, r.h); return r; }
-async function pack({ data, w, h, fmt, q, maxBytes, fixed, space }) {
+async function encode(m) { let r; if (m.maxBytes && m.space) m.maxBytes = Math.max(5e3, m.maxBytes - icc(m.space).length - 64); try { r = await pack(m); } finally { letGo(); } if (m.space && r.bytes) r.bytes = await tag(r.bytes, m.fmt, m.space, r.w, r.h); if (m.exif && m.fmt !== 'tiff') { try { r.bytes = add(r.bytes, m.fmt, m.exif, r.w, r.h); } catch { r.bare = true; } } return r; }
+async function pack({ data, w, h, fmt, q, maxBytes, fixed, space, alpha, tags }) {
   let d = fmt === 'jpeg' ? flat(data) : data;
-  if (!maxBytes || !['jpeg', 'webp', 'avif', 'jxl', 'pdf'].includes(fmt)) { const o = await ENC[fmt](d, w, h, q, space); if (!o) throw new Error('The photo could not be saved in this format.'); return { bytes: new Uint8Array(o), w, h, q }; }
+  if (!maxBytes || !['jpeg', 'webp', 'avif', 'jxl', 'pdf'].includes(fmt)) { const o = await ENC[fmt](d, w, h, q, space, { alpha, tags }); if (!o) throw new Error('The photo could not be saved in this format.'); return { bytes: new Uint8Array(o), w, h, q }; }
   let best = null, W = w, H = h; d = fmt === 'pdf' ? flat(d) : d;
   for (let round = 0; round < 6; round++) {
     let lo = 40, hi = 95, seen = null;

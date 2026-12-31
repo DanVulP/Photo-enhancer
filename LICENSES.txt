@@ -16,7 +16,8 @@ Sample photo
 "moments for oneself IV" by Procsilas Moscas, CC BY 2.0, https://www.flickr.com/photos/procsilas/15128786, resized.
 
 ==============================================================================
-NAFNet (models/nafnet-*.json). Weights stored with 8-bit rounding.
+NAFNet (models/denoise-*.json for Denoise, models/sharpen-*.json for Fix blur). Weights stored with 8-bit rounding.
+The Fix blur weights are the GoPro weights by megvii-model, changed by further training for this app.
 ==============================================================================
 
 MIT License
@@ -249,7 +250,7 @@ Copyright 2018-2020 BasicSR Authors
    limitations under the License.
 
 ==============================================================================
-Real-ESRGAN general model (models/realesr-1.json)
+Real-ESRGAN general model (models/enlarge-1.json)
 ==============================================================================
 
 BSD 3-Clause License
